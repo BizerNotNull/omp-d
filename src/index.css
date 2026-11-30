@@ -207,39 +207,59 @@ body,
   50% { opacity: 1; transform: translateY(-2px); }
 }
 
-/* Native textarea keeps editing, IME, selection and sizing; paint is decorative. */
+.skill-reference-name {
+  color: var(--figure-warning);
+  font-weight: 600;
+}
+.skill-reference-icon::before {
+  content: "💡";
+  margin-inline-end: 0.2em;
+}
+.skill-reference {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.skill-reference-source {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.prompt-editor .skill-reference {
+  user-select: none;
+}
+.prompt-editor .skill-reference-selected {
+  border-radius: 0.2em;
+  background: color-mix(in oklch, Highlight 30%, transparent);
+  outline: none;
+}
+
 .magic-keyword {
   background-image: var(--keyword-gradient);
   background-clip: text;
   -webkit-text-fill-color: transparent;
   color: transparent;
 }
-.prompt-editor-paint {
-  position: absolute;
-  overflow: hidden;
-  pointer-events: none;
-}
-.prompt-editor-text {
-  box-sizing: border-box;
-  min-height: 100%;
+.prompt-editor {
+  position: relative;
+  overflow: auto;
+  min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: break-word;
+  outline: none;
 }
-.prompt-editor[data-highlighted] > textarea {
-  position: relative;
-  color: transparent;
-  caret-color: var(--foreground);
+.prompt-editor p { margin: 0; }
+.prompt-editor[data-empty="true"][aria-placeholder]::before {
+  position: absolute;
+  pointer-events: none;
+  color: var(--muted-foreground);
+  content: attr(aria-placeholder);
 }
-.prompt-editor[data-highlighted] > textarea::selection {
-  color: var(--foreground);
-  background: var(--accent);
-}
-.prompt-editor:focus-within:has(textarea:not(:disabled)) .magic-keyword {
+.prompt-editor[aria-disabled="true"] { opacity: 0.5; }
+.prompt-editor:focus .magic-keyword {
   background-size: 200% 100%;
   animation: keyword-shimmer 3s linear infinite;
-}
-.prompt-editor:has(textarea:disabled) .prompt-editor-paint {
-  opacity: 0.5;
 }
 @keyframes keyword-shimmer {
   from { background-position: 200% 0; }
@@ -249,9 +269,14 @@ body,
   .prompt-editor .magic-keyword { animation: none !important; background-size: 100% 100% !important; }
 }
 @media (forced-colors: active) {
-  .prompt-editor-paint { display: none; }
-  .prompt-editor[data-highlighted] > textarea { color: CanvasText; }
+  .prompt-editor .skill-reference-selected {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
   .magic-keyword { background: none; color: inherit; -webkit-text-fill-color: currentColor; }
+  .skill-reference-name { color: CanvasText; }
+  .prompt-editor .skill-reference-selected .skill-reference-name { color: HighlightText; }
 }
 
 .conversation-lane {

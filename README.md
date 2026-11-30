@@ -25,7 +25,7 @@ This app is designed to remain independent of the OMP process.It’s just that t
 
 ## Run it
 
-A release workflow has not been set up yet; for now, it is only available by building from source code.
+Download an installer from the repository's **Releases** page, or run from source:
 
 ```bash
 bun install
@@ -60,6 +60,26 @@ the TUI, not the desktop renderer. Launcher `--config` overlays cannot be edited
 or included in queries through the native config CLI; the page warns when used.
 The **Desktop & runtime** section has binary, model, extra arguments, theme and
 process diagnostics.
+
+### Release workflow
+
+Pull requests into `main` and pushes to `main` run the tests and build installers.
+Download those builds from the workflow run's **Artifacts** section.
+
+| Platform | Installers |
+| --- | --- |
+| Linux x64 (built on Ubuntu 24.04) | `.deb`, `.AppImage` |
+| macOS (Apple Silicon and Intel) | Universal `.dmg` |
+| Windows x64 | `.msi`, `-setup.exe` |
+
+To release, update the versions in `package.json`, `src-tauri/tauri.conf.json`,
+and `src-tauri/Cargo.toml`, including the Cargo lockfile. After the change lands
+on `main`, push a matching tag (`v0.1.0`, for example). Once every check and
+installer build passes, CI attaches the installers to a draft GitHub release.
+Review the draft and publish it from **Releases**.
+
+The macOS app is ad-hoc signed and not notarized. Windows installers are
+unsigned. macOS or Windows may warn when opening them. Install `omp` separately.
 
 ## Embedded terminal
 

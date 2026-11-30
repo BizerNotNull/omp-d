@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import type { DragDropEvent } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -17,7 +17,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { modelLabel } from "@/lib/omp/format";
 import { formatPathReferences } from "@/lib/omp/file-reference";
-import { PromptTextarea } from "./PromptText";
+import { PromptText } from "./PromptText";
+import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/lib/omp/store";
 import type { AvailableCommand, ImageContent } from "@/lib/omp/types";
@@ -82,7 +83,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
   const readingDroppedImages = useAppStore((state) => state.droppedImagesPending) > 0;
   const readDroppedImages = useAppStore((state) => state.readDroppedImages);
   const dropTargetRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editorRef = useRef<PromptEditorHandle>(null);
   const suggestionsRef = useRef<HTMLDivElement | null>(null);
   const lastEditorToken = useRef(0);
 
@@ -117,7 +118,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
       (/\.(?:png|jpe?g|gif|webp)$/i.test(path) ? imagePaths : paths).push(path);
     }
     insertFilePaths(paths);
-    textareaRef.current?.focus({ preventScroll: true });
+    editorRef.current?.focus();
     if (imagePaths.length) void readDroppedImages(imagePaths);
   });
 
@@ -135,13 +136,13 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
   }, [canDrop]);
 
   useEffect(() => {
-    if (active && (status === "ready" || status === "starting")) textareaRef.current?.focus();
+    if (active && (status === "ready" || status === "starting")) editorRef.current?.focus();
   }, [active, status]);
 
   useEffect(() => {
     if (editorToken !== lastEditorToken.current) {
       lastEditorToken.current = editorToken;
-      if (active) textareaRef.current?.focus();
+      if (active) editorRef.current?.focus();
     }
   }, [editorToken, active]);
 
@@ -213,7 +214,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
       onResume(sessionSearch[1]?.trim() ?? "");
       return;
     }
-    textareaRef.current?.focus({ preventScroll: true });
+    editorRef.current?.focus();
     void prompt(behavior);
   }
 
@@ -226,23 +227,19 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
       return;
     }
     setDraft(`/${command.name} `);
-    textareaRef.current?.focus();
+    editorRef.current?.focus();
   }
 
   function insertFilePaths(paths: string[]) {
     if (!paths.length) return;
-    const textarea = textareaRef.current;
-    if (!textarea) return;
     const references = formatPathReferences(paths);
-    const { value, selectionStart, selectionEnd } = textarea;
-    const before = selectionStart > 0 && /\S/.test(value[selectionStart - 1]) ? " " : "";
-    const after = selectionEnd < value.length && /\S/.test(value[selectionEnd]) ? " " : "";
-    textarea.setRangeText(`${before}${references}${after}`, selectionStart, selectionEnd, "end");
-    setDraft(textarea.value);
+    editorRef.current?.replaceSelection((before, after) => (
+      `${/\S$/.test(before) ? " " : ""}${references}${/^\S/.test(after) ? " " : ""}`
+    ));
   }
 
-  function onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    const files = [...event.clipboardData.items]
+  function onPaste(event: ClipboardEvent) {
+    const files = Array.from(event.clipboardData?.items ?? [])
       .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
       .map((item) => item.getAsFile())
       .filter((file): file is File => Boolean(file));
@@ -253,8 +250,8 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
     });
   }
 
-  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.nativeEvent.isComposing || branching) return;
+  function onKeyDown(event: KeyboardEvent) {
+    if (event.isComposing || branching) return;
     if (event.key === "Enter" && !event.shiftKey && !event.altKey && `/${suggestions[suggestionIndex]?.name}` === draft.trim()) {
       event.preventDefault();
       submit();
@@ -402,16 +399,16 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
               canDrop && draggingFiles && "border-ring ring-3 ring-ring/20",
             )}
           >
-            <PromptTextarea
-              ref={textareaRef}
+            <PromptEditor
+              ref={editorRef}
+              aria-label="Prompt"
               disabled={branching}
               value={draft}
-              onChange={(event) => setDraft(event.target.value)}
+              onChange={setDraft}
               onKeyDown={onKeyDown}
               onPaste={onPaste}
-              rows={1}
               placeholder={busy ? "Steer the agent — Enter sends now, Alt+Enter queues a follow-up" : "Ask Oh My Pi anything, or type / for commands"}
-              className="max-h-52 min-h-11 resize-none border-0 bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] shadow-none focus-visible:border-0 focus-visible:ring-0 dark:bg-transparent"
+              className="max-h-52 min-h-11 px-3.5 pt-3 pb-1 text-[13.5px]"
             />
             <div className="flex flex-wrap items-center gap-1.5 px-2 pb-2 @max-[10rem]:px-0.5">
               <span className="min-w-0 flex-1 truncate pl-1.5 text-[10px] text-muted-foreground/70 @max-[18rem]:basis-full">
@@ -423,27 +420,29 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
                     <ImagePlus className="size-3" /> {images.length}
                   </span>
                 )}
-                {busy && (
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={() => void abort()}
-                    disabled={branching}
-                    aria-label="Stop the agent"
-                    className="text-muted-foreground hover:text-destructive"
-                  >
-                    <Square className="size-3.5 fill-current" />
-                  </Button>
-                )}
                 <ComposerGitStatus active={active} />
                 <ComposerModelControls onOpenModels={onOpenModels} />
-                <SendButton
-                  disabled={disabled || (!draft.trim() && images.length === 0)}
-                  onClick={() => submit()}
-                  pending={submitting || status === "starting"}
-                >
-                  {btwCommand ? draft.trim() === "/btw" ? "History" : "Ask" : busy ? "Steer" : "Send"}
-                </SendButton>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {busy && (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() => void abort()}
+                      disabled={branching}
+                      aria-label="Stop the agent"
+                      className="text-muted-foreground hover:text-destructive"
+                    >
+                      <Square className="size-3.5 fill-current" />
+                    </Button>
+                  )}
+                  <SendButton
+                    disabled={disabled || (!draft.trim() && images.length === 0)}
+                    onClick={() => submit()}
+                    pending={submitting || status === "starting"}
+                  >
+                    {btwCommand ? draft.trim() === "/btw" ? "History" : "Ask" : busy ? "Steer" : "Send"}
+                  </SendButton>
+                </div>
               </div>
             </div>
           </div>
@@ -512,7 +511,7 @@ function QueueChip({
     <div className="flex max-w-full items-center gap-1.5 rounded-full border bg-muted/40 py-1 pr-1 pl-2.5 text-[10px]">
       <span className="uppercase tracking-wide text-muted-foreground/80">{label}</span>
       {live && <span className="text-amber-500">live</span>}
-      <span className="max-w-64 truncate text-foreground/80">{message}</span>
+      <span className="max-w-64 truncate text-foreground/80"><PromptText text={message} /></span>
       <button
         type="button"
         onClick={onRemove}

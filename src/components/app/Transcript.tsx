@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, ArrowUpRight, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Lightbulb, LoaderCircle, Pencil, Scissors, Sparkles, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { PromptText, PromptTextarea } from "./PromptText";
+import { PromptText } from "./PromptText";
+import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
 import type { MessageBranch } from "@/lib/omp/branches";
+import { skillPromptText } from "@/lib/omp/skill-references";
 import type { AgentMessage, AssistantMessage, ThinkingContent, ToolCallContent, ToolResultMessage } from "@/lib/omp/types";
 import { useAppStore, type ToolRun } from "@/lib/omp/store";
 import {
@@ -91,6 +93,8 @@ function SessionTranscript({
       if (!isUserVisible(message)) return null;
       return <UserBubble key={key} message={message} branch={branch} disabled={controlsDisabled} />;
     }
+    const invocation = skillPromptText(message);
+    if (invocation) return <UserBubble key={key} message={message} text={invocation} disabled={controlsDisabled} />;
     if (isAssistant(message)) {
       return (
         <AssistantBlock key={key} message={message} results={results} toolRuns={toolRuns} streaming={streaming} />
@@ -168,8 +172,12 @@ function BranchControls({ branch, disabled }: { branch: MessageBranch; disabled:
   );
 }
 
-function UserBubble({ message, branch, disabled }: { message: AgentMessage; branch?: MessageBranch; disabled: boolean }) {
-  const text = messagePlainText(message);
+function UserBubble({ message, text = messagePlainText(message), branch, disabled }: {
+  message: AgentMessage;
+  text?: string;
+  branch?: MessageBranch;
+  disabled: boolean;
+}) {
   const images = imageBlocks(message.content);
   const agentAttributed = message.attribution === "agent";
   const editable = Boolean(branch) && message.role === "user" && !message.synthetic && !agentAttributed;
@@ -178,7 +186,7 @@ function UserBubble({ message, branch, disabled }: { message: AgentMessage; bran
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text);
   const [saving, setSaving] = useState(false);
-  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<PromptEditorHandle>(null);
 
   useEffect(() => {
     if (editing) editorRef.current?.focus();
@@ -208,14 +216,13 @@ function UserBubble({ message, branch, disabled }: { message: AgentMessage; bran
       )}
       {editing ? (
         <div className="flex w-full min-w-0 flex-col gap-2">
-          <PromptTextarea
-            ref={editorRef}
+          <PromptEditor
             aria-label="Edit user message"
+            ref={editorRef}
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={setDraft}
             disabled={disabled || saving}
-            rows={3}
-            className="resize-y text-[13.5px]"
+            className="min-h-20 resize-y rounded-lg border border-input px-2.5 py-2 text-[13.5px]"
           />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => setEditing(false)}>

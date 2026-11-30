@@ -8,3 +8,6 @@
 
 ### Changed
 - Moved the Stop button next to Steer in the composer
+
+### Fixed
+- Updated the desktop CI session tests to exercise the current runtime and sidebar navigation.

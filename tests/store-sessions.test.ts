@@ -1,121 +1,161 @@
 import { beforeEach, expect, mock, test } from "bun:test";
-import type { AgentMessage, ImageContent, RpcCommand, SessionEntries, SessionListing, SessionTree } from "../src/lib/omp/types";
+import type { AgentMessage, ImageContent, RpcCommand, SessionEntries, SessionListing, SessionTree, StartOptions } from "../src/lib/omp/types";
 
-let starts: PromiseWithResolvers<{ cwd: string }>[] = [];
-let lists: { cwd: string; result: PromiseWithResolvers<SessionListing> }[] = [];
-let send: (command: RpcCommand) => Promise<{ data?: unknown }> = async () => ({});
+const emptyEntries: SessionEntries = { entries: [], leafId: null };
+const defaultSend = async (command: RpcCommand) => command.type === "get_entries" ? { data: emptyEntries } : {};
+let send: (command: RpcCommand) => Promise<{ data?: unknown }> = defaultSend;
+let start: (options: StartOptions) => Promise<void> = async () => {};
+let listSessions: (cwd: string) => SessionListing | Promise<SessionListing>;
+let generation = 0;
 mock.module("@tauri-apps/api/core", () => ({
-  invoke: (command: string, args: { cwd: string }) => {
-    if (command === "list_sessions") {
-      const result = Promise.withResolvers<SessionListing>();
-      lists.push({ cwd: args.cwd, result });
-      return result.promise;
-    }
-    return Promise.resolve(command === "model_roles" ? {} : []);
+  isTauri: () => false,
+  invoke: async (command: string, args: { cwd: string }) => {
+    if (command === "attach_frontend") return 1;
+    if (command === "list_sessions") return listSessions(args.cwd);
+    if (command === "model_roles") return {};
+    if (command === "git_status") return null;
+    if (command === "model_catalog") return [];
+    throw new Error(`Unexpected invoke: ${command}`);
   },
 }));
 mock.module("../src/lib/omp/client", () => ({
   RpcFailure: class extends Error {},
-  omp: {
-    generation: 1,
-    start: () => {
-      const result = Promise.withResolvers<{ cwd: string }>();
-      starts.push(result);
-      return result.promise;
-    },
-    send: (command: RpcCommand) => send(command),
+  OmpClient: class {
+    generation = 0;
+    async start(_owner: number, options: StartOptions) {
+      await start(options);
+      this.generation = ++generation;
+      return { cwd: options.cwd, generation: this.generation, pid: this.generation, program: "omp", args: [] };
+    }
+    send(command: RpcCommand) { return send(command); }
+    on() {}
+    async stop() {}
+    async dispose() {}
   },
 }));
 Object.defineProperty(globalThis, "localStorage", {
   configurable: true,
-  value: { getItem: () => null, setItem: () => {} },
+  value: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
 });
-Object.assign(globalThis, { document: { title: "" }, window: { setTimeout: () => 0 } });
+Object.assign(globalThis, { document: { title: "" }, window: { setTimeout: () => 0, clearTimeout: () => {} } });
 // Import after installing transport mocks and globals required at module initialization.
 const { useAppStore: store } = await import("../src/lib/omp/store");
+const { useSessionNavigation: navigation } = await import("../src/lib/omp/navigation");
 const oldListing: SessionListing = {
   repositoryCwd: "A",
-  directories: [{ cwd: "A", isWorktree: false, sessions: [{ path: "A/old.jsonl", sessionId: "old", cwd: "A", title: "Old folder", modifiedMs: 1, size: 1 }] }],
+  directories: [{ cwd: "A", isWorktree: false }],
+  sessions: [{ path: "A/old.jsonl", sessionId: "old", cwd: "A", title: "Old folder", modifiedMs: 1, size: 1 }],
 };
 const newListing: SessionListing = {
   repositoryCwd: "B",
-  directories: [{ cwd: "B", isWorktree: false, sessions: [{ path: "B/new.jsonl", sessionId: "new", cwd: "B", title: "New folder", modifiedMs: 2, size: 1 }] }],
+  directories: [{ cwd: "B", isWorktree: false }],
+  sessions: [{ path: "B/new.jsonl", sessionId: "new", cwd: "B", title: "New folder", modifiedMs: 1, size: 1 }],
 };
 
-beforeEach(() => {
-  starts = [];
-  lists = [];
-  send = async () => ({});
-  store.setState(store.getInitialState(), true);
-  store.setState({ cwd: "A", sessionListing: oldListing, status: "ready" });
+beforeEach(async () => {
+  send = defaultSend;
+  start = async () => {};
+  listSessions = (cwd) => cwd === "B" ? newListing : oldListing;
+  store.getState().selectRuntime(store.getInitialState().activeRuntimeId);
+  await store.getState().disconnect();
+  navigation.setState({ ...navigation.getInitialState(), repositoryCwd: "A", sessionListing: oldListing }, true);
+  for (const toast of store.getState().notifications) store.getState().dismissToast(toast.id);
+  store.getState().setDraftText("");
+  store.getState().setDraftImages([]);
+  await store.getState().connect("A");
+  await navigation.getState().refresh();
 });
 
+function holdStartup() {
+  const started = Promise.withResolvers<StartOptions>();
+  const finish = Promise.withResolvers<void>();
+  start = (options) => {
+    started.resolve(options);
+    return finish.promise;
+  };
+  return { started: started.promise, ...finish };
+}
+
 test("switching clears old sessions during startup and ignores an old folder response", async () => {
+  const oldPage = Promise.withResolvers<SessionListing>();
+  const newPage = Promise.withResolvers<SessionListing>();
+  listSessions = (cwd) => cwd === "B" ? newPage.promise : oldPage.promise;
+  const startup = holdStartup();
   const oldLoad = store.getState().loadSessions();
   const connecting = store.getState().connect("B");
   expect(store.getState()).toMatchObject({ cwd: "B", sessionListing: undefined, sessionsLoading: true });
-  lists[0].result.resolve(oldListing);
+  oldPage.resolve(oldListing);
   await oldLoad;
   expect(store.getState()).toMatchObject({ sessionListing: undefined, sessionsLoading: true });
 
-  starts[0].resolve({ cwd: "B" });
-  while (lists.length < 2) await Promise.resolve();
-  expect(lists[1].cwd).toBe("B");
-  lists[1].result.resolve(newListing);
+  expect((await startup.started).cwd).toBe("B");
+  newPage.resolve(newListing);
+  startup.resolve();
   await connecting;
+  await navigation.getState().refresh();
   expect(store.getState()).toMatchObject({ sessionListing: newListing, sessionsLoading: false });
 });
 
 test("an obsolete folder failure cannot clear loading or show a warning", async () => {
+  const oldPage = Promise.withResolvers<SessionListing>();
+  const newPage = Promise.withResolvers<SessionListing>();
+  listSessions = (cwd) => cwd === "B" ? newPage.promise : oldPage.promise;
+  const startup = holdStartup();
   const oldLoad = store.getState().loadSessions();
   const connecting = store.getState().connect("B");
-  lists[0].result.reject(new Error("Old folder failed"));
+  oldPage.reject(new Error("Old folder failed"));
   await oldLoad;
-  expect(store.getState()).toMatchObject({ sessionListing: undefined, sessionsLoading: true, notifications: [] });
-  starts[0].reject(new Error("Agent failed"));
+  expect(store.getState()).toMatchObject({ sessionListing: undefined, sessionsLoading: true });
+  expect(navigation.getState().error).toBeUndefined();
+  await startup.started;
+  startup.reject(new Error("Agent failed"));
   await connecting;
-  expect(store.getState()).toMatchObject({ status: "error", sessionListing: undefined, sessionsLoading: false });
+  expect(store.getState()).toMatchObject({ status: "error", error: "Agent failed" });
+  newPage.resolve(newListing);
+  await navigation.getState().refresh();
 });
 
 test("the latest list request wins even when older requests finish last", async () => {
+  const oldPage = Promise.withResolvers<SessionListing>();
+  const currentListing = { ...oldListing, sessions: [] };
+  listSessions = () => oldPage.promise;
   const older = store.getState().loadSessions();
-  const newer = store.getState().loadSessions();
-  lists[1].result.resolve(newListing);
-  await newer;
-  lists[0].result.resolve(oldListing);
+  listSessions = () => currentListing;
+  await store.getState().loadSessions();
+  oldPage.resolve(oldListing);
   await older;
-  expect(store.getState()).toMatchObject({ sessionListing: newListing, sessionsLoading: false });
+  expect(store.getState()).toMatchObject({ sessionListing: currentListing, sessionsLoading: false });
 });
 
 test("a current list failure ends loading and reports the failure", async () => {
-  const loading = store.getState().loadSessions();
-  lists[0].result.reject(new Error("Access denied"));
-  await loading;
+  listSessions = async () => { throw new Error("Access denied"); };
+  await store.getState().loadSessions();
   expect(store.getState().sessionsLoading).toBe(false);
-  expect(store.getState().notifications).toMatchObject([{ kind: "warning", message: "Session list failed: Access denied" }]);
+  expect(navigation.getState().error).toBe("Access denied");
 });
 
 test("selecting a worktree session starts its workspace before reopening the session", async () => {
-  const targetPath = newListing.directories[0].sessions[0].path;
-  store.setState({
-    sessionListing: { repositoryCwd: "A", directories: [...oldListing.directories, { ...newListing.directories[0], isWorktree: true }] },
-  });
+  const targetPath = newListing.sessions[0].path;
+  const listing: SessionListing = {
+    ...oldListing,
+    directories: [...oldListing.directories, { cwd: "B", isWorktree: true }],
+    sessions: [...oldListing.sessions, ...newListing.sessions],
+  };
+  listSessions = () => listing;
+  navigation.setState({ sessionListing: listing });
+  const startup = holdStartup();
   const switches: { cwd: string | undefined; path: unknown }[] = [];
   send = async (command) => {
     if (command.type === "switch_session") switches.push({ cwd: store.getState().cwd, path: command.sessionPath });
-    return {};
+    return defaultSend(command);
   };
   const switching = store.getState().switchSession(targetPath);
-  expect(store.getState().cwd).toBe("B");
+  expect((await startup.started).cwd).toBe("B");
   expect(switches).toEqual([]);
-  starts[0].resolve({ cwd: "B" });
-  while (lists.length < 1) await Promise.resolve();
-  lists[0].result.resolve(newListing);
-  while (lists.length < 2) await Promise.resolve();
-  lists[1].result.resolve(newListing);
+  startup.resolve();
   await switching;
   expect(switches).toEqual([{ cwd: "B", path: targetPath }]);
-  expect(store.getState().sessionListing).toEqual(newListing);
+  expect(store.getState().sessionListing?.repositoryCwd).toBe("A");
 });
 
 test("local command completion reconciles cwd even when the session file is unchanged", async () => {
@@ -123,6 +163,7 @@ test("local command completion reconciles cwd even when the session file is unch
     { role: "user", content: [{ type: "text", text: "keep this conversation" }], timestamp: 1 },
   ];
   const session = { sessionFile: "A/old.jsonl", sessionId: "same-session", isStreaming: false };
+  const startupGeneration = store.getState().startInfo?.generation;
   let runtimeCwd = "A";
   send = async (command) => {
     if (command.type === "get_state") return { data: session };
@@ -137,7 +178,7 @@ test("local command completion reconciles cwd even when the session file is unch
         status: "completed", sessionSettled: true,
       });
     }
-    return {};
+    return defaultSend(command);
   };
   await store.getState().refreshAll();
   runtimeCwd = "B";
@@ -149,18 +190,20 @@ test("local command completion reconciles cwd even when the session file is unch
   expect(store.getState().cwd).toBe("B");
   expect(store.getState().session?.sessionId).toBe("same-session");
   expect(store.getState().messages).toEqual(messages);
-  expect(starts).toEqual([]);
-  for (const list of lists) list.result.resolve(list.cwd === "A" ? oldListing : newListing);
+  expect(store.getState().startInfo?.generation).toBe(startupGeneration);
+  await navigation.getState().refresh();
 });
 
 test("an internal workspace query completion cannot stop an active agent turn", () => {
-  store.setState({ busy: true });
+  let listRequests = 0;
+  listSessions = () => { listRequests++; return oldListing; };
+  store.getState().applyFrame({ type: "agent_start" });
   store.getState().applyFrame({
     type: "prompt_result", id: "ompd-workspace-123", agentInvoked: false,
     status: "completed", sessionSettled: true,
   });
   expect(store.getState().busy).toBe(true);
-  expect(lists).toEqual([]);
+  expect(listRequests).toBe(0);
 });
 
 test("slash command errors are visible without changing the current workspace", () => {
@@ -178,7 +221,8 @@ test("informational command output is retained without an error notification", (
   expect(store.getState().notifications).toEqual([]);
   expect(store.getState().notices).toMatchObject([{ kind: "info", message: "Moved to worktree B on branch feature." }]);
 });
-function forkState() {
+
+function forkState(other?: AgentMessage) {
   const image: ImageContent = { type: "image", mimeType: "image/png", data: "attachment" };
   const original: AgentMessage = { role: "user", content: [{ type: "text", text: "original" }, image], timestamp: 1 };
   const answer: AgentMessage = { role: "assistant", content: [{ type: "text", text: "original answer" }], timestamp: 2 };
@@ -192,12 +236,22 @@ function forkState() {
     }],
     leafId: "answer",
   };
-  store.setState({
-    messages: [original, answer],
-    sessionTree: tree,
-    messageBranches: [{ entryId: "user", alternatives: [{ entryId: "user", leafId: "answer" }], index: 0 }, undefined],
-  });
-  return { original, answer, image, tree };
+  if (other) {
+    tree.tree.push({
+      entry: { type: "message", id: "other", parentId: null, timestamp: "2026-01-01T00:00:03Z", message: other },
+      children: [],
+    });
+    tree.leafId = "other";
+  }
+  async function hydrate() {
+    send = async (command) => {
+      if (command.type === "get_entries") return { data: entryResponse(tree) };
+      if (command.type === "get_messages") return { data: { messages: other ? [other] : [original, answer] } };
+      return defaultSend(command);
+    };
+    await store.getState().refreshAll();
+  }
+  return { original, answer, image, tree, hydrate };
 }
 
 function entryResponse(tree: SessionTree) {
@@ -205,7 +259,8 @@ function entryResponse(tree: SessionTree) {
 }
 
 test("a cancelled fork preserves the current conversation and never submits the edit", async () => {
-  const { original, answer } = forkState();
+  const { original, answer, hydrate } = forkState();
+  await hydrate();
   send = async (command) => {
     if (command.type !== "navigate_tree") throw new Error("Cancelled navigation must not submit");
     return { data: { cancelled: true } };
@@ -216,7 +271,8 @@ test("a cancelled fork preserves the current conversation and never submits the 
 });
 
 test("fork navigation locks submissions and preserves attachments on the new branch", async () => {
-  const { image, tree } = forkState();
+  const { image, tree, hydrate } = forkState();
+  await hydrate();
   const navigation = Promise.withResolvers<{ data: { cancelled: boolean } }>();
   const edited: AgentMessage = { role: "user", content: [{ type: "text", text: "edited" }, image], timestamp: 3 };
   tree.tree.push({
@@ -237,7 +293,8 @@ test("fork navigation locks submissions and preserves attachments on the new bra
   };
   const fork = store.getState().forkMessage("user", "edited");
   expect(store.getState().branching).toBe(true);
-  expect(await store.getState().prompt("unrelated")).toBe(false);
+  store.getState().setDraftText("unrelated");
+  await store.getState().prompt();
   expect(await store.getState().switchBranch("answer")).toBe(false);
   expect(submitted).toBeUndefined();
   navigation.resolve({ data: { cancelled: false } });
@@ -248,7 +305,8 @@ test("fork navigation locks submissions and preserves attachments on the new bra
 });
 
 test("failed fork submission restores an editable draft with its attachments", async () => {
-  const { tree, image } = forkState();
+  const { tree, image, hydrate } = forkState();
+  await hydrate();
   send = async (command) => {
     if (command.type === "navigate_tree") return { data: { cancelled: false } };
     if (command.type === "prompt") throw new Error("Provider unavailable");
@@ -258,18 +316,16 @@ test("failed fork submission restores an editable draft with its attachments", a
   };
   expect(await store.getState().forkMessage("user", "retry this")).toBe(false);
   expect(store.getState()).toMatchObject({
-    branching: false, busy: false, messages: [], editorText: "retry this", editorImages: [image],
+    branching: false, busy: false, messages: [], draftText: "retry this", draftImages: [image],
   });
   expect(store.getState().notifications).toMatchObject([{ kind: "error", message: "Conversation branch failed: Provider unavailable" }]);
 });
 
 test("branch switching restores a saved tail without submitting another prompt", async () => {
-  const { tree, original, answer } = forkState();
   const other: AgentMessage = { role: "user", content: "other", timestamp: 3 };
-  store.setState({
-    messages: [other],
-    messageBranches: [{ entryId: "other", alternatives: [{ entryId: "user", leafId: "answer" }, { entryId: "other", leafId: "other" }], index: 1 }],
-  });
+  const { tree, original, answer, hydrate } = forkState(other);
+  await hydrate();
+  tree.leafId = "answer";
   send = async (command) => {
     if (command.type === "prompt") throw new Error("Switching must not regenerate");
     if (command.type === "navigate_tree") return { data: { cancelled: false } };
@@ -284,12 +340,13 @@ test("branch switching restores a saved tail without submitting another prompt",
 
 test("delayed branch metadata never blocks transcript hydration or ordinary prompts", async () => {
   const { tree, original, answer } = forkState();
-  store.setState({ messages: [], sessionTree: undefined, messageBranches: [] });
+  let submitted: RpcCommand | undefined;
   const entries = Promise.withResolvers<{ data: SessionEntries }>();
   send = async (command) => {
     if (command.type === "get_entries") return entries.promise;
     if (command.type === "get_messages") return { data: { messages: [original, answer] } };
     if (command.type === "get_state") return { data: { sessionName: "Regression", isStreaming: false } };
+    if (command.type === "prompt" && command.message !== "/ompd-workspace") submitted = command;
     return {};
   };
   const hydration = store.getState().refreshAll();
@@ -297,7 +354,9 @@ test("delayed branch metadata never blocks transcript hydration or ordinary prom
   try {
     await hydration;
     expect(store.getState()).toMatchObject({ messages: [original, answer], treeLoading: true });
-    expect(await store.getState().prompt("a normal follow-up")).toBe(true);
+    store.getState().setDraftText("a normal follow-up");
+    await store.getState().prompt();
+    expect(submitted).toMatchObject({ type: "prompt", message: "a normal follow-up" });
   } finally {
     entries.resolve({ data: entryResponse(tree) });
     await branches;

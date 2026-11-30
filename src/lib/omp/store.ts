@@ -205,7 +205,7 @@ interface AppState {
   switchBranch: (entryId: string) => Promise<boolean>;
   loadSessions: () => Promise<void>;
 
-  prompt: (behavior?: "followUp") => Promise<void>;
+  prompt: (behavior?: "followUp", command?: "/commit") => Promise<void>;
   abort: () => Promise<void>;
   compact: () => Promise<void>;
   removeQueued: (message: string, queue: "steering" | "followUp") => Promise<void>;
@@ -230,11 +230,23 @@ interface AppState {
 
   answerDialog: (dialogId: string, response: Omit<ExtensionUIResponse, "type" | "id">) => Promise<void>;
   cancelDialog: (dialogId: string) => Promise<void>;
+  notify: (kind: Toast["kind"], message: string, title?: string) => void;
   dismissToast: (id: number) => void;
   setEditorText: (text: string) => void;
 
   applyFrame: (frame: RpcFrame) => void;
   handleEvent: (event: OmpClientEvent) => void;
+}
+
+function hasAgentCommit(state: AppState): boolean {
+  return state.commands.some((command) => command.name === "commit" && command.source === "builtin");
+}
+
+export function canCommitSession(state: AppState): boolean {
+  return hasAgentCommit(state) && state.status === "ready" && !state.hydrating && !state.branching
+    && !state.submitting && !state.busy && !state.session?.isCompacting && !state.session?.hasPendingAsyncWork
+    && !state.session?.queuedMessageCount && !state.queue.steering.length && !state.queue.followUp.length
+    && !state.statusMarks["ompd:plan"] && !state.statusMarks["ompd:plan-applying"];
 }
 
 let toastSeq = 0;
@@ -272,6 +284,7 @@ let subagentRefresh: Promise<void> | undefined;
 let subagentEventRevision = 0;
 const subagentMessageRequests = new Map<string, number>();
 let btwRevision = 0;
+let commitAdmission: RpcCommand | undefined;
 
 function resetBtw() {
   ++btwRevision;
@@ -370,6 +383,7 @@ const runtime = create<AppState>()((set, get) => ({
 
   dialogs: [],
   notifications: [],
+  notify: (kind, message, title) => pushToast(set, kind, message, title),
   notices: [],
   statusMarks: {},
   widgets: {},
@@ -823,9 +837,12 @@ const runtime = create<AppState>()((set, get) => ({
     }
   },
 
-  prompt: async (behavior) => {
-    const { status, hydrating, branching, submitting, droppedImagesPending, draftText, draftImages, busy, session } = get();
-    if (status !== "ready" || hydrating || branching || submitting || droppedImagesPending || get().statusMarks["ompd:plan-applying"]) return;
+  prompt: async (behavior, commandOverride) => {
+    const state = get();
+    const { status, hydrating, branching, submitting, droppedImagesPending, busy, session } = state;
+    if (status !== "ready" || hydrating || branching || submitting || (!commandOverride && droppedImagesPending) || state.statusMarks["ompd:plan-applying"]) return;
+    const draftText = commandOverride ?? state.draftText;
+    const draftImages = commandOverride ? [] : state.draftImages;
     const trimmed = draftText.trim();
     if (!trimmed && !draftImages.length) return;
     const commandName = /^\/([^\s:]+)(?:[\s:]|$)/.exec(trimmed)?.[1];
@@ -837,6 +854,16 @@ const runtime = create<AppState>()((set, get) => ({
       set({ draftText: "" });
       await get().restart();
       return;
+    }
+    if (commandName === "commit") {
+      if (!hasAgentCommit(state)) {
+        pushToast(set, "warning", "/commit is unavailable in this omp runtime.");
+        return;
+      }
+      if (!canCommitSession(state) || draftImages.length) {
+        pushToast(set, "warning", "Use /commit without attachments when the session is idle and outside plan mode.");
+        return;
+      }
     }
     if (commandName && TUI_ONLY_COMMANDS.includes(commandName)
       && !get().commands.some((command) => command.name === commandName || command.aliases?.includes(commandName))) {
@@ -880,8 +907,8 @@ const runtime = create<AppState>()((set, get) => ({
         timestamp: Date.now(),
       },
     } : undefined;
-    set({ submitting: true, draftText: "", draftImages: clearedImages, busy: busy || !goalCommand,
-      ...(promptEcho && { promptEcho }) });
+    set({ submitting: true, busy: busy || !goalCommand,
+      ...(!commandOverride && { draftText: "", draftImages: clearedImages }), ...(promptEcho && { promptEcho }) });
     let accepted = false;
     try {
       // Goal lifecycle commands must not mark an idle session as streaming.
@@ -936,9 +963,12 @@ const runtime = create<AppState>()((set, get) => ({
       if (promptEcho) command.id = promptEcho.id;
       if (draftImages.length) command.images = draftImages;
       if (busy) command.streamingBehavior = behavior ?? "steer";
+      if (commandName === "commit") commitAdmission = command;
       const response = await omp.send<{ agentInvoked?: boolean }>(command).catch((error) => {
         set((state) => ({ busy: false, promptEcho: state.promptEcho === promptEcho ? undefined : state.promptEcho }));
         throw error;
+      }).finally(() => {
+        if (commitAdmission === command) commitAdmission = undefined;
       });
       accepted = true;
       if (response.data?.agentInvoked === false) {
@@ -955,7 +985,7 @@ const runtime = create<AppState>()((set, get) => ({
       pushToast(set, "error", describeError(error));
     } finally {
       // An acknowledgement belongs to this runtime and must leave any new draft intact.
-      set((state) => !accepted && !state.draftText && state.draftImages === clearedImages
+      set((state) => !commandOverride && !accepted && !state.draftText && state.draftImages === clearedImages
         ? { submitting: false, draftText, draftImages }
         : { submitting: false });
     }
@@ -1245,6 +1275,7 @@ const runtime = create<AppState>()((set, get) => ({
         const message = isError && !/^Error:\s/i.test(text) ? `Error: ${text}` : text;
         pushNotice(set, isError ? "error" : "info", message);
         if (isError) pushToast(set, "error", message);
+        else if (commitAdmission) pushToast(set, "warning", text);
         return;
       }
       case "notice": {
@@ -1491,7 +1522,7 @@ function pushToast(set: SetState, kind: Toast["kind"], message: string, title?: 
   const toast: Toast = { id: ++toastSeq, kind, message, title };
   set((state) => ({ notifications: [...state.notifications.slice(-6), toast] }));
   window.setTimeout(() => {
-    useAppStore.setState((state) => ({ notifications: state.notifications.filter((entry) => entry.id !== toast.id) }));
+    set((state) => ({ notifications: state.notifications.filter((entry) => entry.id !== toast.id) }));
   }, kind === "error" ? 12_000 : 6000);
 }
 

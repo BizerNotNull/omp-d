@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle, PanelRight } from "lucide-react";
+import { invoke } from "@/lib/diagnostics";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sidebar } from "./Sidebar";
 import { Button } from "@/components/ui/button";
@@ -8,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { ChatView } from "./ChatView";
 import { Composer } from "./Composer";
 import { RightPanel } from "./RightPanel";
+import { GitActionDialog, type GitActionRequest, type GitOperation } from "./GitChangesActions";
 import { PlanUsagePopover } from "./PlanUsagePopover";
 import { StatusBar } from "./StatusBar";
 import { Welcome } from "./Welcome";
@@ -17,12 +19,22 @@ import { ProviderLogin } from "./ProviderLogin";
 import { SettingsPage } from "./SettingsPage";
 import { catalogCacheKey, invalidateCatalog, splitExtraArgs } from "@/lib/omp/model-catalog";
 import { usePlanUsage } from "@/lib/omp/plan-usage";
-import { useAppStore } from "@/lib/omp/store";
+import { canCommitSession, useAppStore } from "@/lib/omp/store";
 import { sessionPathKey, useSessionNavigation } from "@/lib/omp/navigation";
+import { stripAnsi } from "@/lib/omp/format";
 import { InspectorDetail } from "./InspectorDetail";
 import { useInspectorData, type InspectorSelection } from "@/lib/omp/inspector-data";
 
 const TerminalPanel = lazy(() => import("./TerminalPanel").then((module) => ({ default: module.TerminalPanel })));
+
+interface PendingGitAction {
+  cwd: string;
+  workspace: string;
+  runtime: number;
+  generation?: number;
+  session?: string;
+  request: GitActionRequest;
+}
 
 export function AppShell() {
   const bootstrap = useAppStore((state) => state.bootstrap);
@@ -49,8 +61,15 @@ export function AppShell() {
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [terminalWorkspace, setTerminalWorkspace] = useState<string>();
   const terminalVisible = terminalOpen && terminalWorkspace === cwd;
-  const inspector = useInspectorData(inspectorCwd, workspacePending);
+  const [gitRevision, setGitRevision] = useState(0);
+  const [gitPending, setGitPending] = useState(false);
+  const gitRunning = useRef(false);
+  const [gitAction, setGitAction] = useState<PendingGitAction>();
+  const inspector = useInspectorData(inspectorCwd, workspacePending, gitRevision);
   const inspectorWorkspace = sessionPathKey(inspectorCwd);
+  const canAgentCommit = useAppStore(canCommitSession);
+  const gitDisabled = gitPending || workspacePending || !inspector.gitRoot;
+  const action = gitAction?.workspace === inspectorWorkspace && gitAction?.runtime === activeRuntimeId ? gitAction : undefined;
   const [inspection, setInspection] = useState<{ runtime: number; workspace: string; session?: string; selection: InspectorSelection }>();
   let selection: InspectorSelection | undefined;
   if (inspectorCwd && inspection?.workspace === inspectorWorkspace) {
@@ -64,6 +83,64 @@ export function AppShell() {
   function inspect(value: InspectorSelection) {
     setInspection({ runtime: activeRuntimeId, workspace: inspectorWorkspace, session: inspector.session?.sessionId, selection: value });
     if (window.innerWidth < 1024) setPanelOpen(false);
+  }
+
+  function requestGitAction(request: GitActionRequest) {
+    if (gitDisabled || gitRunning.current || !inspector.gitRoot) return;
+    const app = useAppStore.getState();
+    const target: PendingGitAction = {
+      cwd: inspector.gitRoot, workspace: inspectorWorkspace, runtime: app.activeRuntimeId,
+      generation: app.startInfo?.generation, request,
+      session: app.session?.sessionId,
+    };
+    if (request.kind === "stage" || request.kind === "ignore") {
+      void runGitAction(target, { kind: request.kind, path: request.file.path });
+    } else if (request.kind === "fetch") {
+      void runGitAction(target, { kind: "fetch" });
+    } else {
+      setGitAction(target);
+    }
+  }
+
+  async function runGitAction(target: PendingGitAction, operation: GitOperation | { kind: "agentCommit" }) {
+    const app = useAppStore.getState();
+    if (gitRunning.current || sessionPathKey(app.cwd) !== target.workspace || app.activeRuntimeId !== target.runtime) return;
+    setGitAction(undefined);
+    if (operation.kind === "agentCommit") {
+      if (app.startInfo?.generation !== target.generation || app.session?.sessionId !== target.session) {
+        app.notify("warning", "The session changed. Open the Git menu to run /commit again.");
+        return;
+      }
+      setInspection(undefined);
+      if (window.innerWidth < 1024) setPanelOpen(false);
+      await app.prompt(undefined, "/commit");
+      return;
+    }
+    gitRunning.current = true;
+    setGitPending(true);
+    try {
+      let profile: string | undefined;
+      if (operation.kind === "commit") {
+        const args = splitExtraArgs(app.preferences.extraArgs);
+        for (let index = 0; index < args.length && args[index] !== "--"; index++) {
+          const flag = args[index];
+          if (flag === "--profile") profile = args[++index];
+          else if (flag.startsWith("--profile=")) profile = flag.slice("--profile=".length);
+        }
+      }
+      const result = await invoke<string>("run_git_operation", {
+        cwd: target.cwd, operation, binary: app.preferences.binary.trim() || "omp", profile,
+      });
+      app.notify("success", stripAnsi(result).trim().slice(0, 800));
+    } catch (error) {
+      app.notify("error", stripAnsi(error instanceof Error ? error.message : String(error)).trim().slice(0, 800), "Git operation failed");
+    } finally {
+      gitRunning.current = false;
+      setGitPending(false);
+      setGitRevision((revision) => revision + 1);
+      const current = useAppStore.getState();
+      if (sessionPathKey(current.cwd) === target.workspace) void current.refreshGitStatus();
+    }
   }
 
   function toggleTerminal() {
@@ -173,7 +250,7 @@ export function AppShell() {
             {modelsOpen && <div className={loginProvider ? "hidden" : "flex min-h-0 flex-1 flex-col"}><ModelPicker active={!settingsOpen && !loginProvider} onClose={() => setModelsOpen(false)} onLoginRequest={setLoginProvider} /></div>}
             {modelsOpen && loginProvider && <ProviderLogin key={`${cwd}:${loginProvider}`} provider={loginProvider} options={{ cwd, binary: preferences.binary.trim() || "omp", extraArgs: splitExtraArgs(preferences.extraArgs) }} onBack={() => setLoginProvider(undefined)} onSuccess={completeLogin} />}
             {!modelsOpen && conversationLoading && !selection && <div role="status" className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-4 animate-spin motion-reduce:animate-none" />{branching ? "Loading conversation branch…" : "Loading conversation…"}</div>}
-            {!modelsOpen && selection && <InspectorDetail selection={selection} data={inspector} onSelect={inspect} onClose={() => setInspection(undefined)} />}
+            {!modelsOpen && selection && <InspectorDetail selection={selection} data={inspector} onSelect={inspect} onClose={() => setInspection(undefined)} gitDisabled={gitDisabled} onGitAction={requestGitAction} />}
             <div className={modelsOpen || selection || conversationLoading ? "hidden" : "@container flex min-h-0 flex-1 flex-col overflow-hidden"}>
               <ChatView key={`chat-${activeRuntimeId}`} />
               <Composer key={`composer-${activeRuntimeId}`} active={!modelsOpen && !settingsOpen && !selection && !conversationLoading} onOpenModels={openModels} onOpenSettings={openSettings} onOpenUsage={openUsage} onResume={resumeSession} />
@@ -186,11 +263,15 @@ export function AppShell() {
           </main>
           {panelOpen && !modelsOpen && (
             <RightPanel data={inspector} onInspect={inspect} onClose={closePanel}
+              gitDisabled={gitDisabled} gitPending={gitPending} agentCommitDisabled={!canAgentCommit} onGitAction={requestGitAction}
               planUsage={inspectorCwd && <PlanUsagePopover usage={usage} provider={inspector.session?.model?.provider} open={usageOpen} onOpenChange={setUsageOpen} />} />
           )}
         </div>}
         {cwd && <StatusBar terminalOpen={terminalVisible} onToggleTerminal={toggleTerminal} />}
       </div>
+      {action && !settingsOpen && !modelsOpen && !workspacePending && <GitActionDialog
+        cwd={action.cwd} request={action.request} onClose={() => setGitAction(undefined)}
+        onSubmit={(operation) => { void runGitAction(action, operation); }} />}
       <Toasts />
     </TooltipProvider>
   );

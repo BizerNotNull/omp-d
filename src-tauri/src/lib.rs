@@ -3,6 +3,7 @@ mod auth;
 mod catalog;
 mod diagnostics;
 mod file_drop;
+mod git_operations;
 mod git_status;
 mod rpc_frame;
 mod sessions;
@@ -11,6 +12,7 @@ mod terminal;
 
 use agent::{AgentState, StartOptions};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
 async fn attach_frontend(state: State<'_, AgentState>) -> Result<u64, String> {
@@ -112,6 +114,27 @@ fn sessions_root() -> String {
 }
 
 #[tauri::command]
+async fn open_local_file(app: AppHandle, path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = std::path::Path::new(&path);
+        #[cfg(windows)]
+        let local = matches!(file.components().next(),
+            Some(std::path::Component::Prefix(prefix))
+                if matches!(prefix.kind(), std::path::Prefix::Disk(_)));
+        #[cfg(not(windows))]
+        let local = !path.starts_with("//");
+        if !local || !file.is_absolute() || !file.is_file() {
+            return Err("Expected an existing local file".into());
+        }
+        app.opener()
+            .open_path(path, None::<&str>)
+            .map_err(|_| "Could not open local file".into())
+    })
+    .await
+    .map_err(|_| "Could not open local file".to_string())?
+}
+
+#[tauri::command]
 async fn git_status(cwd: String) -> Result<Option<git_status::GitStatus>, String> {
     git_status::status(cwd).await
 }
@@ -124,6 +147,21 @@ async fn get_git_changes(cwd: String) -> Result<Option<git_status::GitChanges>, 
 #[tauri::command]
 async fn get_git_diff(cwd: String, path: String) -> Result<String, String> {
     git_status::diff(cwd, path).await
+}
+
+#[tauri::command]
+async fn get_git_operation_options(cwd: String) -> Result<git_operations::Options, String> {
+    git_operations::options(&cwd).await
+}
+
+#[tauri::command]
+async fn run_git_operation(
+    cwd: String,
+    operation: git_operations::Operation,
+    binary: String,
+    profile: Option<String>,
+) -> Result<String, String> {
+    git_operations::run(&cwd, operation, &binary, profile.as_deref()).await
 }
 
 /// Optional folder to open when no previous workspace is stored.
@@ -169,9 +207,12 @@ pub fn run() {
                 auth_stop,
                 list_sessions,
                 sessions_root,
+                open_local_file,
                 git_status,
                 get_git_changes,
                 get_git_diff,
+                get_git_operation_options,
+                run_git_operation,
                 file_drop::read_dropped_images,
                 terminal::terminal_create,
                 terminal::terminal_write,

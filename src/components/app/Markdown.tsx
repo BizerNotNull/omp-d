@@ -1,14 +1,18 @@
-import { createContext, memo, useContext, useState, type ComponentPropsWithoutRef } from "react";
-import ReactMarkdown, { type Components, type ExtraProps, type Options } from "react-markdown";
+import { createContext, memo, useCallback, useContext, useState, type ComponentPropsWithoutRef } from "react";
+import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from "react-markdown";
 import { defaultHandlers } from "mdast-util-to-hast";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
 import rehypeHighlight from "rehype-highlight";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "@/lib/diagnostics";
+import { markdownFilePath } from "@/lib/markdown-file-path";
 import { cn } from "@/lib/utils";
 import { SvgFigure } from "./SvgFigure";
 import { MermaidFigure } from "./MermaidFigure";
 import { NumericTableChart } from "./NumericTableChart";
+
+const localLinkPaths = new WeakMap<NonNullable<ExtraProps["node"]>, string>();
 
 type MarkdownNode = { type: string; value?: string; tagName?: string; children?: MarkdownNode[] };
 
@@ -48,12 +52,34 @@ function tableRows(node: MarkdownNode): string[][] {
   return rows;
 }
 
-function Link({ href, children, node: _node, ...props }: ComponentPropsWithoutRef<"a"> & ExtraProps) {
+function Link({ href, children, node, title, ...props }: ComponentPropsWithoutRef<"a"> & ExtraProps) {
   const [failed, setFailed] = useState(false);
+  const localPath = node && localLinkPaths.get(node);
+  if (localPath) {
+    const shortcut = "Ctrl + click to open";
+    return (
+      <a
+        {...props}
+        role="link"
+        tabIndex={0}
+        title={title ? `${title}\n${shortcut}` : shortcut}
+        onClick={(event) => {
+          if (!event.ctrlKey) return;
+          event.preventDefault();
+          setFailed(false);
+          void invoke("open_local_file", { path: localPath }).catch(() => setFailed(true));
+        }}
+        className={cn("cursor-pointer underline underline-offset-2 hover:text-foreground", failed && "text-destructive")}
+      >
+        {children}
+      </a>
+    );
+  }
   return (
     <a
       {...props}
-      href={href}
+      href={href || undefined}
+      title={title}
       onClick={(event) => {
         event.preventDefault();
         if (!href) return;
@@ -98,7 +124,18 @@ const components: Components & Record<"omp-svg-fence" | "omp-mermaid-fence", typ
   },
 };
 
-export const Markdown = memo(function Markdown({ text, className, streaming = false }: { text: string; className?: string; streaming?: boolean }) {
+export const Markdown = memo(function Markdown({ text, className, streaming = false, cwd = "" }: { text: string; className?: string; streaming?: boolean; cwd?: string }) {
+  const urlTransform = useCallback<NonNullable<Options["urlTransform"]>>((url, key, node) => {
+    if (key === "href" && node.tagName === "a") {
+      const path = markdownFilePath(url, cwd);
+      if (path) {
+        // Keep native destinations out of the anchor's browser navigation.
+        localLinkPaths.set(node, path);
+        return undefined;
+      }
+    }
+    return defaultUrlTransform(url);
+  }, [cwd]);
   return (
     <div className={cn("chat-markdown", className)}>
       <StreamingSource value={streaming ? text : undefined}>
@@ -107,6 +144,7 @@ export const Markdown = memo(function Markdown({ text, className, streaming = fa
           rehypePlugins={rehypePlugins}
           remarkRehypeOptions={remarkRehypeOptions}
           components={components}
+          urlTransform={urlTransform}
         >
           {text}
         </ParsedMarkdown>

@@ -21,7 +21,7 @@ import { PromptTextarea } from "./PromptText";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/lib/omp/store";
 import type { AvailableCommand, ImageContent } from "@/lib/omp/types";
-import { ComposerStatus } from "./ComposerStatus";
+import { ComposerGitStatus, ComposerStatus } from "./ComposerStatus";
 import { AgentRequestCard } from "./AgentRequestCard";
 import { BtwPanel } from "./BtwPanel";
 import { SendButton } from "./SendButton";
@@ -435,6 +435,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
                     <Square className="size-3.5 fill-current" />
                   </Button>
                 )}
+                <ComposerGitStatus active={active} />
                 <ComposerModelControls onOpenModels={onOpenModels} />
                 <SendButton
                   disabled={disabled || (!draft.trim() && images.length === 0)}
@@ -447,7 +448,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
             </div>
           </div>
         </div>
-        <ComposerStatus active={active} />
+        <ComposerStatus />
       </div>
     </div>
   );

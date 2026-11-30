@@ -317,7 +317,7 @@ while restore is pending and after omp reports its session file.
   enabled, the reviewed plan is written as standalone Markdown without
   overwriting existing plans.
 
-## Git queries
+## Git changes
 
 `git_status`, `get_git_changes`, and `get_git_diff` share a native per-directory
 snapshot. The bounded 32-directory LRU shares in-flight scans and reuses successful
@@ -332,6 +332,15 @@ workspaces. Status does not wait for untracked file line counting; changed-file
 requests share that lazy enrichment, with at most four Git subprocesses per
 snapshot. Binary and oversized files keep null counts. Diff patches are read
 fresh, retain literal pathspecs and path/size checks, and reuse only list metadata.
+
+Inspector mutations run against the selected worktree's Git root. File actions
+use repository-relative literal paths; discard requires confirmation. Pull
+fast-forwards only, push targets the current branch's configured upstream, and
+clone leaves the active workspace unchanged. Mutations invalidate the native
+Git snapshot and refresh the Inspector. The repository commit runs the
+configured `omp commit` CLI in the Git root without pushing. The session
+commit sends the built-in `/commit` to the selected session's RPC client,
+leaving its draft and other sessions intact.
 
 ## Composer status
 
@@ -410,7 +419,10 @@ not a disk logging sink. See README for capture controls and storage.
 
 The renderer is untrusted with model output: Markdown is rendered through
 `react-markdown` without raw HTML, tool output is escaped text, and links are
-routed through the Tauri opener instead of in-page navigation. The agent itself
+routed through the Tauri opener instead of in-page navigation. Ctrl + click
+opens local Markdown file links through `open_local_file`, which checks for an
+existing absolute file before calling the opener. Relative targets resolve
+against the active runtime's working directory. The agent itself
 runs as the user, with the permissions of a normal `omp` process; the UI does not
 add or remove tool capabilities.
 

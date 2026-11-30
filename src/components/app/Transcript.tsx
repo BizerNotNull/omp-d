@@ -268,6 +268,7 @@ function AssistantBlock({
   toolRuns: Record<string, ToolRun>;
   streaming: boolean;
 }) {
+  const cwd = useAppStore((state) => state.cwd);
   const blocks = Array.isArray(message.content) ? message.content : [];
   const hasVisible = blocks.some((block) => {
     if (block.type === "text") return "text" in block && Boolean(block.text);
@@ -294,7 +295,7 @@ function AssistantBlock({
         if (block.type === "text") {
           const text = "text" in block && typeof block.text === "string" ? block.text : "";
           if (!text) return null;
-          return <Markdown key={index} text={text} className="transcript-markdown" streaming={streaming} />;
+          return <Markdown key={index} text={text} className="transcript-markdown" streaming={streaming} cwd={cwd} />;
         }
         if (block.type === "thinking") {
           const thinking = block as ThinkingContent;

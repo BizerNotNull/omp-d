@@ -5,9 +5,17 @@ import type { InspectorData, InspectorSelection } from "@/lib/omp/inspector-data
 import { contentText, stripAnsi } from "@/lib/omp/format";
 import { cn } from "@/lib/utils";
 import { FileChangeRow, InspectorStatus } from "./RightPanel";
+import { GitFileActions, type GitActionRequest } from "./GitChangesActions";
 import { ToolCard } from "./ToolCard";
 
-export function InspectorDetail({ selection, data, onSelect, onClose }: { selection: InspectorSelection; data: InspectorData; onSelect: (value: InspectorSelection) => void; onClose: () => void }) {
+export function InspectorDetail({ selection, data, onSelect, onClose, gitDisabled, onGitAction }: {
+  selection: InspectorSelection;
+  data: InspectorData;
+  onSelect: (value: InspectorSelection) => void;
+  onClose: () => void;
+  gitDisabled: boolean;
+  onGitAction: (request: GitActionRequest) => void;
+}) {
   const [scope, setScope] = useState<"session" | "worktree">("worktree");
   const agent = selection.kind === "agent" ? data.agents.find((item) => item.id === selection.id) : undefined;
   const agentId = selection.kind === "agent" && selection.id !== "main" ? selection.id : undefined;
@@ -35,9 +43,9 @@ export function InspectorDetail({ selection, data, onSelect, onClose }: { select
         <div role="group" aria-label="Change scope" className="mb-3 flex gap-1 border-b pb-3">{(["session", "worktree"] as const).map((value) => <button key={value} type="button" aria-pressed={scope === value} onClick={() => setScope(value)} className={cn("rounded px-3 py-1.5 text-xs", scope === value ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted")}>{value === "session" ? "Current session" : "Working tree"}</button>)}</div>
         {scope === "session" && <p className="mb-3 text-xs text-muted-foreground">Files edited by this session's tools. Diffs include all current working-tree edits to those files.</p>}
         {changesLoading ? <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />{data.gitLoading ? "Loading Git changes…" : "Loading session edits…"}</p> :
-          data.gitError ? <p role="alert" className="text-sm text-destructive">{data.gitError}</p> : files ? files.length ? files.map((file) => <FileChangeRow key={file.path} file={file} onClick={() => onSelect({ kind: "diff", path: file.path })} />) : <p className="text-sm text-muted-foreground">{scope === "session" ? "No modified files from recorded session edits." : "Working tree is clean."}</p> : <p className="text-sm text-muted-foreground">Git changes are unavailable for this workspace.</p>}
+          data.gitError ? <p role="alert" className="text-sm text-destructive">{data.gitError}</p> : files ? files.length ? files.map((file) => <GitFileActions key={file.path} file={file} disabled={gitDisabled} onAction={onGitAction}><FileChangeRow file={file} onClick={() => onSelect({ kind: "diff", path: file.path })} /></GitFileActions>) : <p className="text-sm text-muted-foreground">{scope === "session" ? "No modified files from recorded session edits." : "Working tree is clean."}</p> : <p className="text-sm text-muted-foreground">Git changes are unavailable for this workspace.</p>}
       </div>}
-      {selection.kind === "diff" && data.cwd && <FileDiff key={`${data.cwd}:${selection.path}`} cwd={data.cwd} path={selection.path} />}
+      {selection.kind === "diff" && data.cwd && <FileDiff key={`${data.cwd}:${selection.path}:${data.gitRevision}`} cwd={data.cwd} path={selection.path} />}
       {selection.kind === "agent" && <div className="mx-auto max-w-3xl space-y-4">
         <p className="flex items-center gap-2 text-sm"><InspectorStatus status={agent?.snapshot ? "snapshot" : agent?.status ?? data.mainState} />{agent?.activity ?? data.activity}</p>
         {agent?.snapshot && <p className="text-xs text-muted-foreground">Last recorded task snapshot. Live status is unavailable for this agent.</p>}

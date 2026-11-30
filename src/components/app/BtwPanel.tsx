@@ -25,23 +25,24 @@ export function BtwPanel() {
   const disabled = Boolean(runningId || starting || branching);
   const actionLabel = runningId ? "Stop side question" : "Close side questions";
   return (
-    <section aria-label="Side questions" className="mb-2 overflow-hidden rounded-xl border bg-card text-sm">
-      <header className="flex items-center gap-2 border-b px-3 py-1.5">
-        <h2 className="min-w-0 flex-1 font-medium">Side questions <span className="font-mono text-xs text-muted-foreground">/btw</span></h2>
+    <section aria-label="Side questions" className="mb-2 overflow-hidden rounded-lg border bg-card">
+      <header className="flex items-center gap-2 px-2.5 pt-1 pb-0.5">
+        <h2 className="min-w-0 flex-1 text-xs font-medium">Side questions <code className="ml-1 font-mono text-[11px] font-normal text-muted-foreground">/btw</code></h2>
         <Button
           type="button"
           variant="ghost"
-          size="icon-sm"
+          size="icon-xs"
+          className="rounded-md text-muted-foreground"
           aria-label={actionLabel}
           title={actionLabel}
           onClick={runningId ? () => void cancel() : close}
         >
-          {runningId ? <Square className="size-3.5 fill-current" /> : <X className="size-4" />}
+          {runningId ? <Square className="size-3" strokeWidth={1.5} /> : <X className="size-3.5" strokeWidth={1.5} />}
         </Button>
       </header>
-      {starting && !runningId && <p role="status" className="px-3 py-2 text-xs text-muted-foreground">Starting side question…</p>}
-      {history && loading && <p role="status" className="px-3 py-2 text-xs text-muted-foreground">Loading side question history…</p>}
-      {history && error && <p role="alert" className="px-3 py-2 text-xs text-destructive">{error}</p>}
+      {starting && !runningId && <p role="status" className="px-2.5 py-1.5 text-xs text-muted-foreground">Starting side question…</p>}
+      {history && loading && <p role="status" className="px-2.5 py-1.5 text-xs text-muted-foreground">Loading side question history…</p>}
+      {history && error && <p role="alert" className="px-2.5 py-1.5 text-xs text-destructive">{error}</p>}
       {record ? (
         history ? (
           <div className="max-h-[min(45vh,28rem)] divide-y overflow-y-auto">
@@ -55,7 +56,7 @@ export function BtwPanel() {
           <BtwTopic key={`${runtimeId}:${record.id}`} record={record} disabled={disabled} scroll />
         )
       ) : !starting && (!history || (!loading && !error)) && (
-        <p className="px-3 py-3 text-xs text-muted-foreground">No side questions yet. Type <code>/btw &lt;question&gt;</code> in the composer.</p>
+        <p className="px-2.5 pt-1 pb-2.5 text-xs text-muted-foreground">No side questions yet. Type <code>/btw &lt;question&gt;</code> in the composer.</p>
       )}
     </section>
   );
@@ -65,6 +66,7 @@ function BtwTopic({ record, disabled, scroll }: { record: BtwRecord; disabled: b
   const ask = useAppStore((state) => state.askBtw);
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
+  const cwd = useAppStore((state) => state.cwd);
   const stickToBottom = useRef(true);
   useLayoutEffect(() => {
     const node = scrollRef.current;
@@ -73,15 +75,15 @@ function BtwTopic({ record, disabled, scroll }: { record: BtwRecord; disabled: b
 
   return (
     <>
-      <div ref={scroll ? scrollRef : undefined} className={scroll ? "max-h-[min(30vh,20rem)] space-y-3 overflow-y-auto px-3 py-2" : "space-y-3 px-3 py-2"} onScroll={(event) => {
+      <div ref={scroll ? scrollRef : undefined} className={scroll ? "max-h-[min(30vh,20rem)] space-y-2.5 overflow-y-auto px-2.5 py-1.5" : "space-y-2.5 px-2.5 py-1.5"} onScroll={(event) => {
         const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
         stickToBottom.current = scrollHeight - scrollTop - clientHeight < 24;
       }}>
         {[record, ...(record.followUps ?? [])].map((turn, index) => (
-          <div key={index} className="space-y-1 border-l-2 pl-2">
-            <p className="whitespace-pre-wrap wrap-anywhere font-medium">{turn.question}</p>
+          <div key={index} className="space-y-0.5 border-l pl-2">
+            <p className="whitespace-pre-wrap wrap-anywhere text-[13px]/5 font-medium">{turn.question}</p>
             {turn.images?.map((image, imageIndex) => <ContentImage key={imageIndex} image={image} alt="Side question attachment" />)}
-            {turn.answer && <Markdown text={turn.answer} streaming={turn.status === "running"} />}
+            {turn.answer && <Markdown className="btw-markdown" text={turn.answer} streaming={turn.status === "running"} cwd={cwd} />}
             {turn.status === "running" && (
               <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground"><LoaderCircle className="size-3 animate-spin" /> Answering…</p>
             )}
@@ -91,14 +93,14 @@ function BtwTopic({ record, disabled, scroll }: { record: BtwRecord; disabled: b
           </div>
         ))}
       </div>
-      <form className="flex gap-2 border-t px-3 py-2" onSubmit={async (event) => {
+      <form className="mx-2.5 mt-0.5 mb-2 flex items-center gap-1 rounded-md border border-input p-0.5 focus-within:border-ring" onSubmit={async (event) => {
         event.preventDefault();
         if (disabled || !draft.trim()) return;
         stickToBottom.current = true;
         if (await ask(draft, record.id)) setDraft((current) => current === draft ? "" : current);
       }}>
-        <Input aria-label="Side question follow-up" placeholder="Ask a follow-up…" value={draft} onChange={(event) => setDraft(event.target.value)} className="h-7 min-w-0 flex-1 text-xs" />
-        <Button type="submit" size="xs" disabled={disabled || !draft.trim()}>Ask</Button>
+        <Input aria-label="Side question follow-up" placeholder="Ask a follow-up…" value={draft} onChange={(event) => setDraft(event.target.value)} className="h-6 flex-1 border-0 px-1.5 text-xs md:text-xs dark:bg-transparent" />
+        <Button type="submit" variant="ghost" size="xs" className="rounded-sm text-muted-foreground" disabled={disabled || !draft.trim()}>Ask</Button>
       </form>
     </>
   );

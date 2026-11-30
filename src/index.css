@@ -271,6 +271,12 @@ body,
   color: var(--foreground);
   overflow-wrap: anywhere;
 }
+
+.chat-markdown.btw-markdown {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .chat-markdown > * + * {
   margin-top: 0.65rem;
 }

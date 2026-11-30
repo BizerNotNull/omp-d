@@ -72,7 +72,10 @@ mock.module("@tauri-apps/api/core", () => ({
       case "get_messages": respond({ messages: [{ role: "user", content: "Existing conversation", timestamp: 1 }] }); return;
       case "get_entries": respond({ entries: [], leafId: null }); return;
       case "get_available_thinking_levels": respond({ levels: [] }); return;
-      case "get_available_commands": respond({ commands: [] }); return;
+      case "get_available_commands":
+        respond({ commands: restoredPaths.get(owner)?.endsWith("/commit.jsonl")
+          ? [{ name: "commit", description: "Commit this agent's changes", source: "builtin" }] : [] });
+        return;
       case "extension_ui_response": return;
     }
     respond({});
@@ -184,6 +187,48 @@ test("image drops finish in the originating draft and can be sent without text",
     });
     acknowledgePrompt!();
     await sent;
+  } finally {
+    await origin.disconnect();
+  }
+});
+
+test("agent commit uses the originating RPC session and leaves its unsent draft intact", async () => {
+  const get = useAppStore.getState;
+  const other = get();
+  await other.switchSession("D:/sessions/commit.jsonl", "D:/project");
+  const origin = get();
+  origin.setDraftText("Unsent draft");
+  origin.setDraftImages([{ type: "image", mimeType: "image/png", data: "AQID" }]);
+  try {
+    const commit = origin.prompt(undefined, "/commit");
+    expect(commands.at(-1)).toMatchObject({
+      generation: origin.startInfo!.generation,
+      command: { type: "prompt", message: "/commit" },
+    });
+    expect(commands.at(-1)?.command.images).toBeUndefined();
+    get().selectRuntime(other.activeRuntimeId);
+    acknowledgePrompt!();
+    await commit;
+    expect(get().activeRuntimeId).toBe(other.activeRuntimeId);
+    get().selectRuntime(origin.activeRuntimeId);
+    expect(get().draftText).toBe("Unsent draft");
+    expect(get().draftImages).toHaveLength(1);
+  } finally {
+    await origin.disconnect();
+  }
+});
+
+test("an unavailable /commit stays in the draft instead of becoming a model prompt", async () => {
+  const get = useAppStore.getState;
+  await get().switchSession("D:/sessions/no-commit.jsonl", "D:/project");
+  const origin = get();
+  try {
+    origin.setDraftText("/commit local edits");
+    const before = commands.length;
+    await origin.prompt();
+    expect(commands.slice(before).filter(({ command }) => command.type === "prompt")).toEqual([]);
+    expect(get().draftText).toBe("/commit local edits");
+    expect(get().notifications.at(-1)?.message).toContain("unavailable");
   } finally {
     await origin.disconnect();
   }

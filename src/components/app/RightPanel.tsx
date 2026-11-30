@@ -1,10 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { Check, ChevronRight, ChevronUp, Circle, CircleAlert, CircleDot, LoaderCircle, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatCost, formatTokens } from "@/lib/omp/format";
 import type { ChangedFile, InspectorData, InspectorSelection } from "@/lib/omp/inspector-data";
 import type { InspectorAgent } from "@/lib/omp/inspector";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
+import { GitFileActions, GitRepositoryActions, type GitActionRequest } from "./GitChangesActions";
 
 export function InspectorStatus({ status }: { status: string }) {
   if (status === "running" || status === "in_progress") return <LoaderCircle aria-label="Running" className="size-3.5 shrink-0 animate-spin text-amber-600 dark:text-amber-400 motion-reduce:animate-none" />;
@@ -14,8 +15,8 @@ export function InspectorStatus({ status }: { status: string }) {
   return <Circle aria-label="Pending" className="size-3.5 shrink-0 text-muted-foreground" />;
 }
 
-export function FileChangeRow({ file, onClick }: { file: ChangedFile; onClick: () => void }) {
-  return <button type="button" onClick={onClick} title={file.path} className="inspector-row group flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring">
+export function FileChangeRow({ file, className, ...props }: { file: ChangedFile } & ComponentProps<"button">) {
+  return <button type="button" title={file.path} className={cn("inspector-row group flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring", className)} {...props}>
     <span title={file.status} className={cn("w-3 shrink-0 font-mono text-[10px]", file.status === "conflicted" ? "text-destructive" : file.status === "added" || file.status === "untracked" ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400")}>{file.status === "untracked" ? "?" : file.status === "conflicted" ? "!" : file.status[0].toUpperCase()}</span>
     <span className="min-w-0 flex-1 truncate">{file.path}</span>
     <span className="shrink-0 font-mono text-[10px] tabular-nums">
@@ -25,7 +26,16 @@ export function FileChangeRow({ file, onClick }: { file: ChangedFile; onClick: (
   </button>;
 }
 
-export function RightPanel({ data, planUsage, onInspect, onClose }: { data: InspectorData; planUsage: ReactNode; onInspect: (selection: InspectorSelection) => void; onClose: () => void }) {
+export function RightPanel({ data, planUsage, onInspect, onClose, gitDisabled, agentCommitDisabled, gitPending, onGitAction }: {
+  data: InspectorData;
+  planUsage: ReactNode;
+  onInspect: (selection: InspectorSelection) => void;
+  onClose: () => void;
+  gitDisabled: boolean;
+  agentCommitDisabled: boolean;
+  gitPending?: boolean;
+  onGitAction: (request: GitActionRequest) => void;
+}) {
   const { session, tasks, activeTask, agents, files, state, activity, sessionLoading, transcriptLoading } = data;
   const [changesExpanded, setChangesExpanded] = useState(false);
   const completed = tasks.filter((task) => task.status === "completed").length;
@@ -69,9 +79,19 @@ export function RightPanel({ data, planUsage, onInspect, onClose }: { data: Insp
           )}
         </section>}
         {data.gitLoading && <p role="status" className="flex items-center gap-2 px-1 py-4 text-[11px] text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />Loading Git changes…</p>}
-        {files && files.length > 0 && <section aria-label="Changes" className="py-4">
-          <div className="mb-2 flex items-center justify-between px-1"><h3 className="text-[11px] font-medium text-muted-foreground">Changes</h3><span className="text-[10px] tabular-nums text-muted-foreground">{files.length} files</span></div>
-          <div id="inspector-changes" className="inspector-files">{[...files].sort((a, b) => Number(b.status === "conflicted") - Number(a.status === "conflicted") || Number(data.sessionFiles?.includes(b)) - Number(data.sessionFiles?.includes(a))).slice(0, changesExpanded ? undefined : 5).map((file) => <FileChangeRow key={file.path} file={file} onClick={() => onInspect({ kind: "diff", path: file.path })} />)}</div>
+        {files && <section aria-label="Changes" className="py-4">
+          <div className="mb-2 flex items-center justify-between px-1">
+            <h3 className="text-[11px] font-medium text-muted-foreground">Changes</h3>
+            <div className="flex items-center gap-2">
+              {files.length > 0 && <span className="text-[10px] tabular-nums text-muted-foreground">{files.length} {files.length === 1 ? "file" : "files"}</span>}
+              <GitRepositoryActions disabled={gitDisabled} pending={gitPending} agentCommitDisabled={agentCommitDisabled} onAction={onGitAction} />
+            </div>
+          </div>
+          {files.length === 0 ? <p className="px-1 text-[11px] text-muted-foreground">Working tree is clean.</p> :
+            <div id="inspector-changes" className="inspector-files">{[...files].sort((a, b) => Number(b.status === "conflicted") - Number(a.status === "conflicted") || Number(data.sessionFiles?.includes(b)) - Number(data.sessionFiles?.includes(a))).slice(0, changesExpanded ? undefined : 5).map((file) =>
+              <GitFileActions key={file.path} file={file} disabled={gitDisabled} onAction={onGitAction}>
+                <FileChangeRow file={file} onClick={() => onInspect({ kind: "diff", path: file.path })} />
+              </GitFileActions>)}</div>}
           {files.length > 5 && <button type="button" aria-expanded={changesExpanded} aria-controls="inspector-changes" onClick={() => setChangesExpanded((expanded) => !expanded)} className="mt-2 flex w-full items-center justify-between rounded px-2 py-1.5 text-[11px] text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">{changesExpanded ? "Show fewer changes" : "View all changes"}<ChevronRight className={cn("size-3", changesExpanded && "rotate-90")} /></button>}
         </section>}
         {data.gitError && <button type="button" onClick={() => onInspect({ kind: "changes" })} className="my-3 flex items-center gap-2 px-1 text-left text-[11px] text-destructive"><CircleAlert className="size-3.5" />Cannot read Git changes<ChevronRight className="size-3" /></button>}

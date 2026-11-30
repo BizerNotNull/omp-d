@@ -7,12 +7,13 @@ import { toolArgSummary } from "./format";
 export interface ChangedFile {
   path: string;
   status: string;
+  source?: string;
   additions: number | null;
   deletions: number | null;
 }
 export type InspectorSelection = { kind: "tasks" | "changes" } | { kind: "agent"; id: string } | { kind: "diff"; path: string };
 
-export function useInspectorData(cwd: string | undefined, workspacePending: boolean) {
+export function useInspectorData(cwd: string | undefined, workspacePending: boolean, gitRevision: number) {
   const session = useAppStore((state) => state.session);
   const stats = useAppStore((state) => state.stats);
   const hydrating = useAppStore((state) => state.hydrating);
@@ -32,7 +33,7 @@ export function useInspectorData(cwd: string | undefined, workspacePending: bool
   const notices = useAppStore((state) => state.notices);
   const widgets = useAppStore((state) => state.widgets);
   const statusMarks = useAppStore((state) => state.statusMarks);
-  const [git, setGit] = useState<{ cwd: string; busy: boolean; root?: string; files?: ChangedFile[]; error?: string }>();
+  const [git, setGit] = useState<{ cwd: string; root?: string; files?: ChangedFile[]; error?: string }>();
   useEffect(() => {
     if (!cwd) return;
     let cancelled = false;
@@ -42,20 +43,20 @@ export function useInspectorData(cwd: string | undefined, workspacePending: bool
       querying = true;
       try {
         const result = await invoke<{ root: string; files: ChangedFile[] } | null>("get_git_changes", { cwd });
-        if (!cancelled) setGit({ cwd: cwd!, busy: gitBusy, root: result?.root, files: result?.files });
+        if (!cancelled) setGit({ cwd: cwd!, root: result?.root, files: result?.files });
       } catch (cause) {
-        if (!cancelled) setGit({ cwd: cwd!, busy: gitBusy, error: String(cause) });
+        if (!cancelled) setGit({ cwd: cwd!, error: String(cause) });
       } finally { querying = false; }
     }
     void refresh();
     const interval = window.setInterval(() => void refresh(), 5000);
     window.addEventListener("focus", refresh);
     return () => { cancelled = true; window.clearInterval(interval); window.removeEventListener("focus", refresh); };
-  }, [cwd, gitBusy]);
+  }, [cwd, gitBusy, gitRevision]);
   const runs = useMemo(() => Object.values(toolRuns).sort((a, b) => b.startedAt - a.startedAt), [toolRuns]);
   const agents = useMemo(() => transcriptLoading ? [] : projectInspectorAgents(toolRuns, messages, subagents, subagentMessages), [transcriptLoading, toolRuns, messages, subagents, subagentMessages]);
   const touched = useMemo(() => transcriptLoading ? undefined : sessionChangedPaths(messages, toolRuns), [transcriptLoading, messages, toolRuns]);
-  const currentGit = git?.cwd === cwd && git?.busy === gitBusy ? git : undefined;
+  const currentGit = git?.cwd === cwd ? git : undefined;
   const files = currentGit?.files;
   const sessionFiles = useMemo(() => {
     if (!touched || !files) return;
@@ -87,7 +88,7 @@ export function useInspectorData(cwd: string | undefined, workspacePending: bool
     session: sessionLoading ? undefined : session,
     stats: workspacePending || branching ? undefined : stats,
     cwd, runs, messages, agents, tasks, activeTask, files, sessionFiles, sessionLoading, transcriptLoading,
-    gitLoading: cwd ? !currentGit : workspacePending, gitError: currentGit?.error,
+    gitRoot: currentGit?.root, gitLoading: cwd ? !currentGit : workspacePending, gitError: currentGit?.error, gitRevision,
     state, mainState, activity, error, notices, widgets, statusMarks, refreshSubagentMessages,
   };
 }

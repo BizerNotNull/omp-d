@@ -29,6 +29,7 @@ pub struct GitStatus {
 
 async fn git(cwd: &Path, args: &[&str]) -> Result<Output, String> {
     let mut command = Command::new("git");
+    local_repository_environment(&mut command);
     command
         .arg("--no-optional-locks")
         .args(args)
@@ -59,25 +60,44 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<Output, String> {
     Ok(Output { status, stdout, stderr })
 }
 
+pub(crate) fn local_repository_environment(command: &mut Command) {
+    // Keep the selected cwd authoritative if the desktop was started from a
+    // shell or hook with repository-specific Git environment overrides.
+    for name in [
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+        "GIT_PREFIX", "GIT_QUARANTINE_PATH", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+    ] {
+        command.env_remove(name);
+    }
+}
+
 fn process_error(output: &Output) -> String {
     format!("Git exited unsuccessfully ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim())
 }
 
 const SNAPSHOT_TTL: Duration = Duration::from_secs(1);
 type SnapshotSlot = Arc<tokio::sync::Mutex<Option<(Instant, Option<Arc<Snapshot>>)>>>;
+static CACHE: LazyLock<Mutex<VecDeque<(PathBuf, SnapshotSlot)>>> = LazyLock::new(Mutex::default);
 
-struct Snapshot {
-    root: PathBuf,
-    base: String,
+pub(crate) fn invalidate_snapshots() {
+    // Detach in-flight slots too: a pre-mutation scan must not refill the cache
+    // for another alias (nested directory, symlink, or different path spelling).
+    CACHE.lock().unwrap().clear();
+}
+
+pub(crate) struct Snapshot {
+    pub(crate) root: PathBuf,
+    pub(crate) base: String,
     status: GitStatus,
-    files: Vec<GitChangedFile>,
+    pub(crate) files: Vec<GitChangedFile>,
     changes: tokio::sync::OnceCell<GitChanges>,
 }
 
 // Share both in-flight and recently completed scans across sessions and UI panels.
 // Do not cache failures or hold a global lock across filesystem/process work.
 async fn snapshot(cwd: &Path) -> Result<Option<Arc<Snapshot>>, String> {
-    static CACHE: LazyLock<Mutex<VecDeque<(PathBuf, SnapshotSlot)>>> = LazyLock::new(Mutex::default);
     let slot = {
         let mut cache = CACHE.lock().unwrap();
         if let Some(index) = cache.iter().position(|(path, _)| path == cwd) {
@@ -207,8 +227,8 @@ pub struct GitChangedFile {
     pub status: String,
     pub additions: Option<u64>,
     pub deletions: Option<u64>,
-    #[serde(skip)]
-    source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<String>,
 }
 
 /// Net tracked HEAD-to-worktree changes plus individual untracked files.
@@ -254,7 +274,7 @@ pub async fn diff(cwd: String, path: String) -> Result<String, String> {
     }).await.map_err(|_| "Git diff timed out after 10 seconds".to_string())?
 }
 
-fn validate_path(path: &str) -> Result<(), String> {
+pub(crate) fn validate_path(path: &str) -> Result<(), String> {
     // Git emits repository-relative slash paths, not OS absolute paths or pathspecs.
     if path.is_empty() || path.contains('\0') || path.starts_with('/')
         || path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
@@ -312,7 +332,7 @@ async fn untracked_git(root: &Path, path: &str, numstat: bool) -> Result<Output,
     Ok(output)
 }
 
-async fn query(cwd: &Path) -> Result<Option<Snapshot>, String> {
+pub(crate) async fn query(cwd: &Path) -> Result<Option<Snapshot>, String> {
     let (output, root_output) = tokio::try_join!(
         git(cwd, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]),
         git(cwd, &["rev-parse", "--show-toplevel"]),
@@ -331,10 +351,7 @@ async fn query(cwd: &Path) -> Result<Option<Snapshot>, String> {
     if !output.status.success() {
         return Err(process_error(&output));
     }
-    let root_text = std::str::from_utf8(&output.stdout).map_err(|_| "Git root is not valid UTF-8")?;
-    let root_text = root_text.strip_suffix('\n').ok_or("Git returned an invalid repository root")?;
-    let root_text = if cfg!(windows) { root_text.strip_suffix('\r').unwrap_or(root_text) } else { root_text };
-    let root = Path::new(root_text).canonicalize().map_err(|error| error.to_string())?;
+    let root = parse_root(&output.stdout)?;
     let base = if unborn {
         let output = git(&root, &["hash-object", "-t", "tree", "--stdin"]).await?;
         if !output.status.success() {
@@ -387,6 +404,13 @@ async fn query(cwd: &Path) -> Result<Option<Snapshot>, String> {
     }
     Ok(Some(Snapshot { root, base, status, files: files.into_values().collect(),
         changes: tokio::sync::OnceCell::new() }))
+}
+
+pub(crate) fn parse_root(bytes: &[u8]) -> Result<PathBuf, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "Git root is not valid UTF-8")?;
+    let text = text.strip_suffix('\n').ok_or("Git returned an invalid repository root")?;
+    let text = if cfg!(windows) { text.strip_suffix('\r').unwrap_or(text) } else { text };
+    Path::new(text).canonicalize().map_err(|error| error.to_string())
 }
 
 async fn enrich_changes(snapshot: &Snapshot) -> Result<GitChanges, String> {

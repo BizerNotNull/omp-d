@@ -293,6 +293,7 @@ export interface ReadyFrame {
   supportedProtocolVersions: number[];
   maxFrameBytes: number;
   maxReassembledFrameBytes: number;
+  supportsBashExcludeFromContext?: boolean;
 }
 
 export interface RpcResponse<T = unknown> {

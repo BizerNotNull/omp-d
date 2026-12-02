@@ -375,8 +375,15 @@ export default function workspaceExtension(pi) {
 
   pi.registerCommand("ompd-workspace", {
     description: "Synchronize the desktop workspace",
-    handler: async (_args, ctx) => {
+    handler: async (args, ctx) => {
+      // A command can be the first entry. omp usually creates the file after an assistant reply.
+      if (args === "save-execution") await ctx.sessionManager.ensureOnDisk?.();
       ctx.ui.setStatus("ompd:workspace", ctx.sessionManager.getCwd());
+      const interpreter = readSetting(settings, "python", "interpreter")?.trim();
+      const python = interpreter || (process.platform === "win32"
+        ? Bun.which("python") || Bun.which("py")
+        : Bun.which("python3") || Bun.which("python"));
+      ctx.ui.setStatus("ompd:python", python || undefined);
       report(ctx);
     },
   });

@@ -86,6 +86,6 @@ export function ChatView() {
 function ChatTranscript() {
   const messages = useAppStore((state) => state.messages);
   const pending = useAppStore((state) => state.pending);
-  const empty = useAppStore((state) => !state.promptEcho && !state.busy) && messages.length === 0 && pending.length === 0;
+  const empty = useAppStore((state) => !state.promptEcho && !state.busy && !state.localExecution) && messages.length === 0 && pending.length === 0;
   return empty ? <TranscriptEmpty /> : <Transcript messages={messages} pending={pending} />;
 }

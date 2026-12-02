@@ -6,6 +6,7 @@ import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
 import type { MessageBranch } from "@/lib/omp/branches";
 import { skillPromptText } from "@/lib/omp/skill-references";
 import type { AgentMessage, AssistantMessage, ThinkingContent, ToolCallContent, ToolResultMessage } from "@/lib/omp/types";
+import { pythonSourceFromShellCommand, type LocalExecution } from "@/lib/omp/local-execution";
 import { useAppStore, type ToolRun } from "@/lib/omp/store";
 import {
   contentText,
@@ -15,6 +16,7 @@ import {
   imageBlocks,
   isUserVisible,
   messagePlainText,
+  stripAnsi,
   toolCalls,
 } from "@/lib/omp/format";
 import { cn } from "@/lib/utils";
@@ -72,12 +74,13 @@ function SessionTranscript({
   const toolRuns = useAppStore((state) => state.toolRuns);
   const messageBranches = useAppStore((state) => state.messageBranches);
   const busy = useAppStore((state) => state.busy);
+  const localExecution = useAppStore((state) => state.localExecution);
   const branching = useAppStore((state) => state.branching);
   const treeLoading = useAppStore((state) => state.treeLoading);
   const status = useAppStore((state) => state.status);
   const pendingAsyncWork = useAppStore((state) => state.session?.hasPendingAsyncWork);
   const queue = useAppStore((state) => state.queue);
-  const controlsDisabled = busy || branching || treeLoading || status !== "ready" || Boolean(pendingAsyncWork)
+  const controlsDisabled = busy || branching || treeLoading || status !== "ready" || Boolean(pendingAsyncWork || localExecution)
     || queue.steering.length > 0 || queue.followUp.length > 0;
   const historyTools = useMemo(() => indexTools(messages), [messages]);
   // Text-only stream updates leave the settled tool index and rows unchanged.
@@ -108,6 +111,19 @@ function SessionTranscript({
         </div>
       );
     }
+    if (message.role === "bashExecution" || message.role === "pythonExecution") {
+      const command = typeof message.command === "string" ? message.command : "";
+      const pythonSource = pythonSourceFromShellCommand(command);
+      return <ExecutionCard key={key}
+        kind={message.role === "pythonExecution" || pythonSource !== undefined ? "python" : "shell"}
+        source={pythonSource ?? (typeof message.code === "string" ? message.code : command)}
+        excludeFromContext={message.excludeFromContext === true}
+        output={typeof message.output === "string" ? message.output : messagePlainText(message)}
+        cancelled={message.cancelled === true}
+        exitCode={typeof message.exitCode === "number" ? message.exitCode : undefined}
+        truncated={message.truncated === true}
+      />;
+    }
     return <SystemNote key={key} message={message} />;
   }, [messageBranches, controlsDisabled, results, callIds, toolRuns]);
 
@@ -124,6 +140,7 @@ function SessionTranscript({
   return (
     <div className="flex flex-col gap-2">
       {items}
+      {localExecution && <ExecutionCard {...localExecution} running />}
       {waitingForMessage && <InferenceSpinner />}
     </div>
   );
@@ -411,38 +428,38 @@ function ThinkingBlock({ block }: { block: ThinkingContent }) {
   );
 }
 
+function ExecutionCard({ kind, source, excludeFromContext, output, running, cancelled, exitCode, truncated }: LocalExecution & {
+  output?: string;
+  running?: boolean;
+  cancelled?: boolean;
+  exitCode?: number;
+  truncated?: boolean;
+}) {
+  return (
+    <div className="my-1 min-w-0 rounded-lg border bg-muted/30">
+      <div className="flex flex-wrap items-center gap-x-2 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
+        <SquareTerminal aria-hidden="true" className="size-3.5" />
+        {kind === "python" ? "Python" : "Shell"}
+        {excludeFromContext && <span>Outside model context</span>}
+        <span className={cn("ml-auto", !cancelled && exitCode !== undefined && exitCode !== 0 && "text-destructive")}>
+          {running ? "Running…" : cancelled ? "Cancelled" : exitCode === undefined ? null : `Exit ${exitCode}`}
+        </span>
+      </div>
+      <pre className="scroll-thin max-h-32 overflow-auto p-2.5 font-mono text-[11px] break-words whitespace-pre-wrap">{source}</pre>
+      {output && <pre className="scroll-thin max-h-72 overflow-auto border-t p-2.5 font-mono text-[11px] break-words whitespace-pre-wrap">{stripAnsi(output)}</pre>}
+      {truncated && <div className="border-t px-3 py-1.5 text-[11px] text-muted-foreground">Output truncated</div>}
+    </div>
+  );
+}
+
 function SystemNote({ message }: { message: AgentMessage }) {
   const role = message.role;
   if (role === "custom" && message.display === false) return null;
   const text = contentText(message.content) || messagePlainText(message);
   const images = imageBlocks(message.content);
   const customType = typeof message.customType === "string" ? message.customType : undefined;
-  const label =
-    role === "compactionSummary"
-      ? "Context compacted"
-      : role === "branchSummary"
-        ? "Branch summary"
-        : role === "bashExecution"
-          ? "Shell"
-          : role === "pythonExecution"
-            ? "Python"
-            : customType ?? role;
+  const label = role === "compactionSummary" ? "Context compacted" : role === "branchSummary" ? "Branch summary" : customType ?? role;
   if (!text && images.length === 0 && role !== "compactionSummary") return null;
-
-  if (role === "bashExecution" || role === "pythonExecution") {
-    return (
-      <div className="my-1 min-w-0">
-        <div className="rounded-lg border bg-muted/30">
-          <div className="flex items-center gap-2 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
-            <SquareTerminal className="size-3.5" /> {label}
-          </div>
-          <pre className="scroll-thin max-h-72 overflow-auto p-2.5 font-mono text-[11px] whitespace-pre-wrap">
-            {text}
-          </pre>
-        </div>
-      </div>
-    );
-  }
   if (role === "compactionSummary" || role === "branchSummary") {
     return (
       <div className="my-3 flex items-center gap-2 text-[11px] text-muted-foreground">

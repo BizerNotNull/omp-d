@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { modelLabel } from "@/lib/omp/format";
 import { formatPathReferences } from "@/lib/omp/file-reference";
+import { parseLocalExecution } from "@/lib/omp/local-execution";
 import { PromptText } from "./PromptText";
 import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
 import { cn } from "@/lib/utils";
@@ -78,6 +79,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
   const images = useAppStore((state) => state.draftImages);
   const setImages = useAppStore((state) => state.setDraftImages);
   const submitting = useAppStore((state) => state.submitting);
+  const localExecution = useAppStore((state) => state.localExecution);
   const [suggestionIndex, setSuggestionIndex] = useState(0);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const readingDroppedImages = useAppStore((state) => state.droppedImagesPending) > 0;
@@ -181,7 +183,8 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
     suggestionsRef.current?.children[suggestionIndex]?.scrollIntoView({ block: "nearest" });
   }, [suggestionIndex, suggestions]);
 
-  const disabled = status !== "ready" || submitting || branching || readingDroppedImages || applyingPlan;
+  const disabled = status !== "ready" || submitting || branching || readingDroppedImages || applyingPlan || Boolean(localExecution);
+  const execution = parseLocalExecution(draft);
   const btwCommand = /^\/btw(?:\s|$)/.test(draft.trimStart());
 
   function submit(behavior?: "followUp") {
@@ -280,7 +283,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
         return;
       }
     }
-    if (event.key === "Escape" && busy) {
+    if (event.key === "Escape" && (busy || localExecution)) {
       event.preventDefault();
       void abort();
       return;
@@ -412,7 +415,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
             />
             <div className="flex flex-wrap items-center gap-1.5 px-2 pb-2 @max-[10rem]:px-0.5">
               <span className="min-w-0 flex-1 truncate pl-1.5 text-[10px] text-muted-foreground/70 @max-[18rem]:basis-full">
-                {canDrop && draggingFiles ? "Drop to reference files or attach images" : readingDroppedImages ? "Loading dropped images…" : status === "starting" ? "Starting omp… You can write while it loads." : busy ? "agent is working" : draft.startsWith("/") ? "slash command" : "Enter to send · Shift+Enter newline"}
+                {canDrop && draggingFiles ? "Drop to reference files or attach images" : readingDroppedImages ? "Loading dropped images…" : status === "starting" ? "Starting omp… You can write while it loads." : localExecution ? "Running command…" : execution ? execution.kind === "python" ? "Python" : "Shell" : busy ? "agent is working" : draft.startsWith("/") ? "slash command" : "Enter to send · Shift+Enter newline"}
               </span>
               <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
                 {images.length > 0 && (
@@ -423,13 +426,13 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
                 <ComposerGitStatus active={active} />
                 <ComposerModelControls onOpenModels={onOpenModels} />
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {busy && (
+                  {(busy || localExecution) && (
                     <Button
                       variant="ghost"
                       size="icon-sm"
                       onClick={() => void abort()}
                       disabled={branching}
-                      aria-label="Stop the agent"
+                      aria-label={localExecution ? "Stop command" : "Stop the agent"}
                       className="text-muted-foreground hover:text-destructive"
                     >
                       <Square className="size-3.5 fill-current" />
@@ -438,9 +441,9 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
                   <SendButton
                     disabled={disabled || (!draft.trim() && images.length === 0)}
                     onClick={() => submit()}
-                    pending={submitting || status === "starting"}
+                    pending={submitting || Boolean(localExecution) || status === "starting"}
                   >
-                    {btwCommand ? draft.trim() === "/btw" ? "History" : "Ask" : busy ? "Steer" : "Send"}
+                    {execution ? "Run" : btwCommand ? draft.trim() === "/btw" ? "History" : "Ask" : busy ? "Steer" : "Send"}
                   </SendButton>
                 </div>
               </div>

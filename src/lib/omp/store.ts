@@ -34,6 +34,7 @@ import type {
 } from "./types";
 import { firstLine, imageBlocks, modelLabel, stripPrivateUse } from "./format";
 import { formatPathReferences } from "./file-reference";
+import { parseLocalExecution, pythonShellCommand, type LocalExecution } from "./local-execution";
 
 const LAST_CWD_KEY = "ompd:lastCwd";
 const LAST_SESSION_KEY = "ompd:lastSession";
@@ -137,6 +138,7 @@ interface AppState {
   draftText: string;
   draftImages: ImageContent[];
   submitting: boolean;
+  localExecution?: LocalExecution;
   droppedImagesPending: number;
   readDroppedImages: (paths: string[]) => Promise<void>;
   setDraftText: (text: string) => void;
@@ -244,7 +246,7 @@ function hasAgentCommit(state: AppState): boolean {
 
 export function canCommitSession(state: AppState): boolean {
   return hasAgentCommit(state) && state.status === "ready" && !state.hydrating && !state.branching
-    && !state.submitting && !state.busy && !state.session?.isCompacting && !state.session?.hasPendingAsyncWork
+    && !state.submitting && !state.localExecution && !state.busy && !state.session?.isCompacting && !state.session?.hasPendingAsyncWork
     && !state.session?.queuedMessageCount && !state.queue.steering.length && !state.queue.followUp.length
     && !state.statusMarks["ompd:plan"] && !state.statusMarks["ompd:plan-applying"];
 }
@@ -283,6 +285,7 @@ let subagentSubscriptionGeneration: number | undefined;
 let subagentRefresh: Promise<void> | undefined;
 let subagentEventRevision = 0;
 const subagentMessageRequests = new Map<string, number>();
+let pythonInterpreter: string | undefined;
 let btwRevision = 0;
 let commitAdmission: RpcCommand | undefined;
 
@@ -432,6 +435,7 @@ const runtime = create<AppState>()((set, get) => ({
       set((state) => ({ diagnostics: [...state.diagnostics.slice(-199), `startup_${phase}: ${duration.toFixed(1)} ms`] }));
     };
     ++conversationRevision;
+    pythonInterpreter = undefined;
     subagentRefresh = undefined;
     subagentSubscriptionGeneration = undefined;
     runtimeModifiedTimes.set(id, initialSessionPath ? 0 : Date.now());
@@ -450,6 +454,7 @@ const runtime = create<AppState>()((set, get) => ({
       messageKeys: new Set<string>(),
       pending: [],
       promptEcho: undefined,
+      localExecution: undefined,
       ...resetBtw(),
       toolRuns: {},
       subagents: {},
@@ -524,7 +529,7 @@ const runtime = create<AppState>()((set, get) => ({
 
   disconnect: async () => {
     ++connectTicket;
-    set({ ...resetBtw(), status: "stopped", hydrating: false, promptEcho: undefined });
+    set({ ...resetBtw(), status: "stopped", hydrating: false, promptEcho: undefined, localExecution: undefined });
     if (activeRuntime === runtime) discardSpare();
     catalogSubscription?.();
     subscribedCatalogKey = undefined;
@@ -840,11 +845,53 @@ const runtime = create<AppState>()((set, get) => ({
   prompt: async (behavior, commandOverride) => {
     const state = get();
     const { status, hydrating, branching, submitting, droppedImagesPending, busy, session } = state;
-    if (status !== "ready" || hydrating || branching || submitting || (!commandOverride && droppedImagesPending) || state.statusMarks["ompd:plan-applying"]) return;
+    if (status !== "ready" || hydrating || branching || submitting || state.localExecution
+      || (!commandOverride && droppedImagesPending) || state.statusMarks["ompd:plan-applying"]) return;
     const draftText = commandOverride ?? state.draftText;
     const draftImages = commandOverride ? [] : state.draftImages;
     const trimmed = draftText.trim();
     if (!trimmed && !draftImages.length) return;
+    const execution = parseLocalExecution(draftText);
+    if (execution) {
+      const { kind, source, excludeFromContext } = execution;
+      if (draftImages.length) {
+        pushToast(set, "warning", "Remove the image attachments before running a command.");
+        return;
+      }
+      if (excludeFromContext && omp.ready?.supportsBashExcludeFromContext !== true) {
+        pushToast(set, "warning", "Update Oh My Pi to run commands outside model context.");
+        return;
+      }
+      let command = source;
+      if (kind === "python") {
+        if (!pythonInterpreter) {
+          pushToast(set, "warning", "Install Python or set the Python interpreter in Settings.");
+          return;
+        }
+        command = pythonShellCommand(pythonInterpreter, source);
+      }
+      set({ draftText: "", localExecution: execution });
+      const current = () => get().localExecution === execution;
+      try {
+        await omp.send({ type: "bash", command, ...(excludeFromContext && { excludeFromContext: true }) });
+        if (!current()) return;
+        if (get().session?.sessionFile) await syncSessionWorkspace(set, current, true);
+        if (!current()) return;
+        // omp records a mid-turn result when the turn settles. Do not replace live messages.
+        if (!get().busy) await get().refreshMessages();
+        if (!current()) return;
+        void get().refreshTree();
+        void get().refreshGitStatus();
+        void get().loadSessions();
+      } catch (error) {
+        if (!current()) return;
+        pushToast(set, "error", describeError(error));
+        if (!get().draftText) set({ draftText });
+      } finally {
+        if (current()) set({ localExecution: undefined });
+      }
+      return;
+    }
     const commandName = /^\/([^\s:]+)(?:[\s:]|$)/.exec(trimmed)?.[1];
     if (commandName === "restart") {
       if (trimmed !== "/restart" || busy || session?.hasPendingAsyncWork || draftImages.length) {
@@ -992,6 +1039,15 @@ const runtime = create<AppState>()((set, get) => ({
   },
 
   abort: async () => {
+    const execution = get().localExecution;
+    if (execution) {
+      try {
+        await omp.send({ type: "abort_bash" }, { timeoutMs: 30_000 });
+      } catch (error) {
+        if (get().localExecution === execution) pushToast(set, "error", describeError(error));
+      }
+      return;
+    }
     try {
       await omp.send({ type: "abort" }, { timeoutMs: 30_000 });
       await get().refreshState();
@@ -1001,7 +1057,7 @@ const runtime = create<AppState>()((set, get) => ({
   },
 
   compact: async () => {
-    if (get().branching) return;
+    if (get().branching || get().localExecution) return;
     set({ busy: true });
     pushNotice(set, "progress", "Compacting conversation…");
     try {
@@ -1384,7 +1440,7 @@ const runtime = create<AppState>()((set, get) => ({
       case "disconnected":
         catalogSubscription?.();
         subscribedCatalogKey = undefined;
-        set({ ...resetBtw(), status: "stopped", hydrating: false, promptEcho: undefined, subagents: {}, subagentMessages: {}, subagentsAvailable: undefined, busy: false, branching: false, treeLoading: false, error: event.reason, modelsLoading: false, rolesLoading: false });
+        set({ ...resetBtw(), status: "stopped", hydrating: false, promptEcho: undefined, localExecution: undefined, subagents: {}, subagentMessages: {}, subagentsAvailable: undefined, busy: false, branching: false, treeLoading: false, error: event.reason, modelsLoading: false, rolesLoading: false });
         return;
       case "protocol":
         appendDiagnostic(set, `${event.event.kind}: ${event.event.message}`);
@@ -1397,7 +1453,7 @@ const runtime = create<AppState>()((set, get) => ({
         if (event.event.kind === "error") {
           catalogSubscription?.();
           subscribedCatalogKey = undefined;
-          set({ status: "error", hydrating: false, promptEcho: undefined, subagents: {}, subagentMessages: {}, subagentsAvailable: undefined, error: event.event.message, busy: false, branching: false, treeLoading: false, modelsLoading: false, rolesLoading: false });
+          set({ status: "error", hydrating: false, promptEcho: undefined, localExecution: undefined, subagents: {}, subagentMessages: {}, subagentsAvailable: undefined, error: event.event.message, busy: false, branching: false, treeLoading: false, modelsLoading: false, rolesLoading: false });
         }
         return;
     }
@@ -1440,15 +1496,18 @@ async function openBtwHistory(set: SetState, get: () => AppState) {
 async function syncSessionWorkspace(
   set: SetState,
   current: () => boolean,
+  saveExecution = false,
 ) {
   try {
     await omp.send({
       type: "prompt",
       id: `ompd-workspace-${++workspaceQuerySeq}`,
-      message: "/ompd-workspace",
+      message: saveExecution ? "/ompd-workspace save-execution" : "/ompd-workspace",
     });
   } catch (error) {
-    if (current()) pushToast(set, "warning", `Workspace refresh failed: ${describeError(error)}`);
+    if (current()) {
+      pushToast(set, "warning", `${saveExecution ? "Could not save the command result" : "Workspace refresh failed"}: ${describeError(error)}`);
+    }
   }
 }
 async function navigateConversation(
@@ -1458,7 +1517,7 @@ async function navigateConversation(
   draft?: { text: string; images: ImageContent[] },
 ): Promise<boolean> {
   const state = get();
-  if (state.status !== "ready" || state.busy || state.branching || state.treeLoading
+  if (state.status !== "ready" || state.busy || state.branching || state.treeLoading || state.localExecution
     || state.session?.hasPendingAsyncWork || state.queue.steering.length || state.queue.followUp.length) return false;
   const generation = omp.generation;
   const revision = ++conversationRevision;
@@ -1585,6 +1644,10 @@ function handleExtensionRequest(request: ExtensionUIRequest, set: SetState, get:
       return;
     }
     case "setStatus": {
+      if (request.statusKey === "ompd:python") {
+        pythonInterpreter = request.statusText;
+        return;
+      }
       if (request.statusKey === "ompd:plan-review-ready") {
         const state = get();
         if (state.status !== "ready" || !state.session || request.statusText !== state.session.sessionId) return;
@@ -1775,7 +1838,7 @@ useSessionNavigation.subscribe(({ repositoryCwd, sessionListing, sessionsLoading
 
 /** A runtime exists as soon as omp starts; conversation is what makes it a session. */
 function hasSessionActivity(state: AppState): boolean {
-  return Boolean(state.messages.length || state.pending.length || state.busy
+  return Boolean(state.messages.length || state.pending.length || state.busy || state.localExecution
     || state.btwRecords.length || state.session?.messageCount || state.session?.hasPendingAsyncWork
     || state.session?.queuedMessageCount || state.session?.sessionName
     || state.session?.sessionTitle || state.session?.goal
@@ -1795,7 +1858,7 @@ function publishRuntimes() {
       modifiedMs: Math.max(runtimeModifiedTimes.get(id) ?? 0,
         useSessionNavigation.getState().sessionListing?.sessions.find((session) =>
           sessionPathKey(session.path) === sessionPathKey(state.session?.sessionFile ?? path))?.modifiedMs ?? 0),
-      busy: state.busy || Boolean(state.session?.hasPendingAsyncWork),
+      busy: state.busy || Boolean(state.localExecution || state.session?.hasPendingAsyncWork),
       dialogs: state.dialogs.length,
       status: state.status,
     };

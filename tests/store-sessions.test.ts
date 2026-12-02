@@ -1,4 +1,5 @@
 import { beforeEach, expect, mock, test } from "bun:test";
+import { parseLocalExecution, pythonSourceFromShellCommand } from "../src/lib/omp/local-execution";
 import type { AgentMessage, ImageContent, RpcCommand, SessionEntries, SessionListing, SessionTree, StartOptions } from "../src/lib/omp/types";
 
 const emptyEntries: SessionEntries = { entries: [], leafId: null };
@@ -7,6 +8,7 @@ let send: (command: RpcCommand) => Promise<{ data?: unknown }> = defaultSend;
 let start: (options: StartOptions) => Promise<void> = async () => {};
 let listSessions: (cwd: string) => SessionListing | Promise<SessionListing>;
 let generation = 0;
+let supportsBashExcludeFromContext: boolean | undefined;
 mock.module("@tauri-apps/api/core", () => ({
   isTauri: () => false,
   invoke: async (command: string, args: { cwd: string }) => {
@@ -22,6 +24,7 @@ mock.module("../src/lib/omp/client", () => ({
   RpcFailure: class extends Error {},
   OmpClient: class {
     generation = 0;
+    get ready() { return { supportsBashExcludeFromContext }; }
     async start(_owner: number, options: StartOptions) {
       await start(options);
       this.generation = ++generation;
@@ -55,6 +58,7 @@ const newListing: SessionListing = {
 beforeEach(async () => {
   send = defaultSend;
   start = async () => {};
+  supportsBashExcludeFromContext = true;
   listSessions = (cwd) => cwd === "B" ? newListing : oldListing;
   store.getState().selectRuntime(store.getInitialState().activeRuntimeId);
   await store.getState().disconnect();
@@ -377,4 +381,85 @@ test("partial tool images display before message hydration and final content rep
     result: { content: [{ type: "text", text: "No final image" }] },
   });
   expect(store.getState().toolRuns["image-tool"].images).toEqual([]);
+});
+
+test("only shell and Python command prefixes with a body select local execution", () => {
+  expect(parseLocalExecution("  !echo shell")).toEqual({ kind: "shell", source: "echo shell", excludeFromContext: false });
+  expect(parseLocalExecution("!! echo shell")).toEqual({ kind: "shell", source: "echo shell", excludeFromContext: true });
+  expect(parseLocalExecution("$\nfor i in range(2):\n    print(i)")).toEqual({
+    kind: "python", source: "for i in range(2):\n    print(i)", excludeFromContext: false,
+  });
+  expect(parseLocalExecution("$$ print('你好')")).toEqual({ kind: "python", source: "print('你好')", excludeFromContext: true });
+  for (const text of ["$HOME", "$$pid", "$print(1)", "$ git status", "# Heading", "$ ", "$$ ", "!", "!! "]) {
+    expect(parseLocalExecution(text)).toBeUndefined();
+  }
+});
+
+test.each([
+  { draft: "!echo hello", command: "echo hello", private: false, python: false },
+  { draft: "!!echo hello", command: "echo hello", private: true, python: false },
+  { draft: "$ print('hello')", command: "print('hello')", private: false, python: true },
+  { draft: "$$ print(\"你好\", '$HOME')\nprint('next')", command: "print(\"你好\", '$HOME')\nprint('next')", private: true, python: true },
+])("runs $draft without a model turn and reads its recorded output", async ({ draft, command, private: excluded, python }) => {
+  send = async (rpc) => rpc.type === "get_state"
+    ? { data: { sessionId: "local-execution", sessionFile: "A/local-execution.jsonl", isStreaming: false } }
+    : defaultSend(rpc);
+  await store.getState().refreshState();
+  store.getState().applyFrame({
+    type: "extension_ui_request", method: "setStatus",
+    statusKey: "ompd:python", statusText: "C:/Python's Folder/python.exe",
+  });
+  const commands: RpcCommand[] = [];
+  let persisted: AgentMessage | undefined;
+  send = async (rpc) => {
+    commands.push(rpc);
+    if (rpc.type === "bash") {
+      persisted = { role: "bashExecution", command: rpc.command, output: "hello", timestamp: 10, excludeFromContext: rpc.excludeFromContext };
+    }
+    if (rpc.type === "get_messages") return { data: { messages: [persisted] } };
+    return defaultSend(rpc);
+  };
+  store.getState().setDraftText(draft);
+  await store.getState().prompt("followUp");
+  expect(commands.filter(({ type }) => type === "prompt").map(({ message }) => message))
+    .toEqual(["/ompd-workspace save-execution"]);
+  const bash = commands.find(({ type }) => type === "bash");
+  expect(bash?.excludeFromContext).toBe(excluded ? true : undefined);
+  expect(python ? pythonSourceFromShellCommand(String(bash?.command)) : bash?.command).toBe(command);
+  expect(store.getState()).toMatchObject({ messages: [persisted], busy: false, draftText: "", localExecution: undefined });
+});
+
+test("keeps private commands in the draft when the runtime cannot exclude them", async () => {
+  supportsBashExcludeFromContext = undefined;
+  const commands: RpcCommand[] = [];
+  send = async (rpc) => { commands.push(rpc); return defaultSend(rpc); };
+  const draft = "!!echo private";
+  store.getState().setDraftText(draft);
+  await store.getState().prompt();
+  expect(commands).toEqual([]);
+  expect(store.getState().draftText).toBe(draft);
+  expect(store.getState().notifications.at(-1)?.message).toContain("Update Oh My Pi");
+});
+
+test("stopping a local command does not abort the streaming agent or clear its messages", async () => {
+  const running = Promise.withResolvers<{ data?: unknown }>();
+  const commands: string[] = [];
+  send = async (rpc) => {
+    commands.push(rpc.type);
+    if (rpc.type === "bash") return running.promise;
+    return defaultSend(rpc);
+  };
+  store.getState().applyFrame({ type: "agent_start" });
+  const pending = [{ messageId: "turn", message: { role: "assistant", content: "streaming", timestamp: 1 } }];
+  store.getState().applyFrame({ type: "message_start", ...pending[0] });
+  store.getState().setDraftText("!sleep 2");
+  const submission = store.getState().prompt();
+  expect(store.getState().localExecution?.source).toBe("sleep 2");
+  await store.getState().abort();
+  running.resolve({});
+  await submission;
+  expect(commands).toContain("abort_bash");
+  expect(commands).not.toContain("abort");
+  expect(commands).not.toContain("get_messages");
+  expect(store.getState()).toMatchObject({ busy: true, pending, localExecution: undefined });
 });

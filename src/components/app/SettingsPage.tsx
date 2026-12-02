@@ -110,7 +110,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           <div className="flex min-h-11 shrink-0 items-center border-b px-3">
             <h2 id="settings-section-title" className="text-xs font-medium">{sections[section]}</h2>
           </div>
-          <section id="settings-native" aria-labelledby="settings-section-title" hidden={section !== "native"} className="scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <section id="settings-native" aria-labelledby="settings-section-title" hidden={section !== "native"} className="scroll-thin relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="px-3 py-3">
               <NativeSettings active={section === "native"} />
             </div>

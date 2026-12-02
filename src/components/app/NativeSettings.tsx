@@ -1,6 +1,6 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { invoke } from "@/lib/diagnostics";
-import { LoaderCircle, RotateCcw, Save } from "lucide-react";
+import { ChevronLeft, ChevronRight, LoaderCircle, RotateCcw, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -31,13 +31,14 @@ interface CatalogState {
   scope: string;
   entries: Record<string, NativeSetting>;
   drafts: Record<string, NativeSettingDraft>;
-  feedback: Record<string, RowFeedback>;
+  feedback: Partial<Record<string, RowFeedback>>;
 }
 
+const pageSize = 24;
 const booleanChoices = ["true", "false"];
 const textareaClass = "scroll-thin w-full min-w-0 resize-y rounded-md border border-input bg-background px-2.5 py-2 font-mono text-xs outline-none focus-visible:border-ring focus-visible:outline-hidden disabled:opacity-50";
 
-export function NativeSettings({ active }: { active: boolean }) {
+export const NativeSettings = memo(function NativeSettings({ active }: { active: boolean }) {
   const cwd = useAppStore((state) => state.cwd);
   const binary = useAppStore((state) => state.preferences.binary);
   const extraArgs = useAppStore((state) => state.preferences.extraArgs);
@@ -48,7 +49,7 @@ export function NativeSettings({ active }: { active: boolean }) {
     extraArgs: splitExtraArgs(extraArgs),
   } : undefined, [cwd, binary, extraArgs]);
   const [reload, setReload] = useState(0);
-  const scope = JSON.stringify([active, options, reload]);
+  const scope = useMemo(() => JSON.stringify([options, reload]), [options, reload]);
   const currentScope = useRef(scope);
   currentScope.current = scope;
   const request = useRef(0);
@@ -58,6 +59,8 @@ export function NativeSettings({ active }: { active: boolean }) {
   const [writing, setWriting] = useState<string>();
   const [search, setSearch] = useState("");
   const [group, setGroup] = useState<string>();
+  const [page, setPage] = useState(0);
+  const resultsRef = useRef<HTMLDivElement>(null);
   const [effectiveStale, setEffectiveStale] = useState(false);
 
   useEffect(() => {
@@ -67,7 +70,7 @@ export function NativeSettings({ active }: { active: boolean }) {
     setEffectiveStale(false);
     setWriting(undefined);
     writeLock.current = false;
-    if (!active || !options) return;
+    if (!options) return;
     const isCurrent = () => currentScope.current === scope && request.current === ticket;
     void invoke<NativeSettingsCatalog>("native_settings", { options }).then((result) => {
       if (!isCurrent()) return;
@@ -81,38 +84,51 @@ export function NativeSettings({ active }: { active: boolean }) {
       if (isCurrent()) setLoadError({ scope, message: error instanceof Error ? error.message : String(error) });
     });
     return () => { ++request.current; };
-  }, [active, options, scope]);
+  }, [options, scope]);
 
   const visibleCatalog = catalog?.scope === scope ? catalog : undefined;
   const loadFailed = loadError?.scope === scope;
   const loading = Boolean(options && !visibleCatalog && !loadFailed);
   const entries = visibleCatalog?.entries;
   const query = search.trim().toLowerCase();
-  const matching = Object.entries(entries ?? {}).filter(([key, entry]) =>
-    !query || `${key} ${entry.description}`.toLowerCase().includes(query));
-  const groups = Array.from(new Set(Object.values(entries ?? {}).map((entry) => entry.group))).sort((a, b) => {
+  const allSettings = useMemo(() => Object.entries(entries ?? {}), [entries]);
+  const groups = useMemo(() => [...new Set(allSettings.map(([, entry]) => entry.group))].sort((a, b) => {
     if (a === "config") return -1;
     if (b === "config") return 1;
     return a.localeCompare(b);
-  });
+  }), [allSettings]);
   const selectedGroup = group && groups.includes(group) ? group : undefined;
-  const shown = matching.filter(([, entry]) => !selectedGroup || entry.group === selectedGroup);
+  const { counts, matched, shown } = useMemo(() => {
+    const counts = new Map<string, number>();
+    const shown: [string, NativeSetting][] = [];
+    let matched = 0;
+    for (const row of allSettings) {
+      const [key, entry] = row;
+      if (query && !`${key} ${entry.description}`.toLowerCase().includes(query)) continue;
+      matched++;
+      counts.set(entry.group, (counts.get(entry.group) ?? 0) + 1);
+      if (!selectedGroup || selectedGroup === entry.group) shown.push(row);
+    }
+    return { counts, matched, shown };
+  }, [allSettings, query, selectedGroup]);
+  const lastPage = Math.max(0, Math.ceil(shown.length / pageSize) - 1);
+  const currentPage = Math.min(page, lastPage);
+  const firstRow = currentPage * pageSize;
+  const pageRows = useMemo(() => shown.slice(firstRow, firstRow + pageSize), [shown, firstRow]);
   const busy = loading || writing !== undefined;
   const hasOverlay = options?.extraArgs?.some((arg) => arg === "--config" || arg.startsWith("--config="));
 
-  function updateDraft(key: string, draft: NativeSettingDraft) {
-    if (busy || !visibleCatalog) return;
+  const updateDraft = useCallback((key: string, draft: NativeSettingDraft) => {
+    if (busy) return;
     setCatalog((previous) => previous?.scope === scope ? {
       ...previous,
       drafts: { ...previous.drafts, [key]: draft },
-      feedback: { ...previous.feedback, [key]: {} },
+      feedback: previous.feedback[key] ? { ...previous.feedback, [key]: undefined } : previous.feedback,
     } : previous);
-  }
+  }, [busy, scope]);
 
-  async function writeSetting(key: string, reset: boolean) {
-    if (!options || !visibleCatalog || busy || writeLock.current) return;
-    const entry = visibleCatalog.entries[key];
-    const draft = visibleCatalog.drafts[key];
+  const writeSetting = useCallback(async (key: string, entry: NativeSetting, draft: NativeSettingDraft, reset: boolean) => {
+    if (!options || busy || writeLock.current) return;
     const secret = isSecretSetting(key, entry);
     if (!reset && !isSettingDirty(key, entry, draft)) return;
     const removing = reset || draft.mode === "inherit";
@@ -193,6 +209,14 @@ export function NativeSettings({ active }: { active: boolean }) {
         setWriting(undefined);
       }
     }
+  }, [busy, options, scope]);
+
+  function changePage(next: number) {
+    setPage(next);
+    const results = resultsRef.current;
+    if (results && results.offsetTop < (results.offsetParent?.scrollTop ?? 0)) {
+      results.scrollIntoView({ block: "start" });
+    }
   }
 
   if (!active) return null;
@@ -219,107 +243,147 @@ export function NativeSettings({ active }: { active: boolean }) {
           <Button type="button" variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>Retry</Button>
         </div>
       ) : visibleCatalog && <>
-        <SearchInput aria-label="Search native setting keys and descriptions" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search keys and descriptions…" />
+        <SearchInput aria-label="Search native setting keys and descriptions" value={search} onChange={(event) => {
+          setSearch(event.target.value);
+          setPage(0);
+        }} placeholder="Search keys and descriptions…" />
         <div className="flex flex-wrap gap-1" role="group" aria-label="Native setting categories">
-          {[undefined, ...groups].map((name) => <button key={name ?? "all"} type="button" aria-pressed={selectedGroup === name} onClick={() => setGroup(name)} className={cn("rounded-md border px-2 py-1 text-[11px] transition-colors", selectedGroup === name ? "border-primary/30 bg-muted text-foreground" : "border-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground")}>
-            {name ?? "All"} ({name ? matching.filter(([, entry]) => entry.group === name).length : matching.length})
+          {[undefined, ...groups].map((name) => <button key={name ?? "all"} type="button" aria-pressed={selectedGroup === name} onClick={() => {
+            setGroup(name);
+            setPage(0);
+          }} className={cn("rounded-md border px-2 py-1 text-[11px] transition-colors", selectedGroup === name ? "border-primary/30 bg-muted text-foreground" : "border-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground")}>
+            {name ?? "All"} ({name === undefined ? matched : counts.get(name) ?? 0})
           </button>)}
         </div>
         {effectiveStale && <p role="status" className="text-xs text-muted-foreground">Effective summaries have not been refreshed since the last write.</p>}
-        <p className="text-[10.5px] text-muted-foreground">{shown.length} of {Object.keys(visibleCatalog.entries).length} settings · Reload discards unsaved drafts.</p>
-        <div className="@container divide-y border-y">
-          {shown.length === 0 && <p role="status" className="py-6 text-center text-xs text-muted-foreground">No native settings match this search and category.</p>}
-          {shown.map(([key, entry]) => {
-            const draft = visibleCatalog.drafts[key];
-            const secret = isSecretSetting(key, entry);
-            const dirty = isSettingDirty(key, entry, draft);
-            const feedback = visibleCatalog.feedback[key];
-            const controlId = `${id}-${key}`;
-            const descriptionId = `${controlId}-description`;
-            const feedbackId = `${controlId}-feedback`;
-            const choiceValues = entry.type === "boolean" ? booleanChoices : entry.choices;
-            const selected = draft.mode === "inherit" ? "inherit" : `value:${draft.text}`;
-            const choiceLabel = draft.mode === "inherit" ? "Inherit" : draft.text || '"" (empty string)';
-            const structured = entry.type === "array" || entry.type === "record";
-            const stored = entry.stored !== undefined;
-            const describedBy = `${descriptionId} ${feedbackId}`;
-            const effective = effectiveSettingSummary(key, entry);
-            return (
-              <article key={key} className="grid min-w-0 gap-2 px-1 py-3 @min-[48rem]:grid-cols-2 @min-[48rem]:gap-6">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                    <Label htmlFor={controlId} className="min-w-0 [overflow-wrap:anywhere] font-mono text-xs">{key}</Label>
-                    <span className="text-[10px] text-muted-foreground">{entry.group} · {entry.type}{secret && " · credential"}</span>
-                  </div>
-                  <p id={descriptionId} className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{entry.description || "Native configuration option."}</p>
-                </div>
-
-                <div className="min-w-0 space-y-1.5">
-                  <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-2 text-xs">
-                    <span className="text-muted-foreground">Effective{effectiveStale && !writing ? " (last loaded)" : ""}</span>
-                    {effectiveStale && writing ? (
-                      <p role="status" className="flex items-center gap-1.5">
-                        <LoaderCircle aria-hidden="true" className="size-3 animate-spin motion-reduce:animate-none" /> Refreshing…
-                      </p>
-                    ) : <pre className="scroll-thin max-h-24 overflow-auto font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{effective}</pre>}
-                  </div>
-
-                  <p className="text-[11px] text-muted-foreground">
-                    Global override: {stored ? secret ? "configured (hidden)" : "stored" : "inherited"}.
-                    {secret && " Enter a replacement to save; leaving it blank keeps the current value."}
-                  </p>
-
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                    {!!choiceValues?.length && !secret ? (
-                      <SettingsSelect id={controlId} aria-describedby={describedBy} value={selected} label={choiceLabel} disabled={busy}
-                        onValueChange={(value) => updateDraft(key, value === "inherit" ? { mode: "inherit", text: "" } : { mode: "value", text: value.slice(6) })}>
-                        <SettingsSelectOption value="inherit">Inherit</SettingsSelectOption>
-                        {draft.mode === "value" && !choiceValues.includes(draft.text) && (
-                          <SettingsSelectOption value={selected}>{choiceLabel} (stored)</SettingsSelectOption>
-                        )}
-                        {choiceValues.map((choice) => (
-                          <SettingsSelectOption key={choice} value={`value:${choice}`}>{choice || '"" (empty string)'}</SettingsSelectOption>
-                        ))}
-                      </SettingsSelect>
-                    ) : structured && !secret ? (
-                      <textarea id={controlId} rows={4} className={textareaClass} disabled={busy} value={draft.text}
-                        placeholder={`Enter a JSON ${entry.type === "array" ? "array" : "object"}`} aria-describedby={describedBy} spellCheck={false}
-                        onChange={(event) => updateDraft(key, { mode: "value", text: event.target.value })} />
-                    ) : (
-                      <Input id={controlId} type={secret ? "password" : entry.type === "number" ? "number" : "text"}
-                        step={entry.type === "number" ? "any" : undefined} disabled={busy} value={draft.text}
-                        placeholder={secret ? (structured ? "Enter replacement JSON" : "Enter replacement") : draft.mode === "inherit" ? `Inherited: ${effective}` : "Global value"}
-                        className="h-7 min-w-0 max-w-sm flex-1 basis-44 font-mono text-xs" autoComplete="off" spellCheck={false}
-                        aria-describedby={describedBy} onChange={(event) => updateDraft(key, { mode: "value", text: event.target.value })} />
-                    )}
-
-                    <Button type="button" size="sm" variant={dirty ? "secondary" : "ghost"} className="text-xs"
-                      disabled={busy || !dirty} aria-label={`Save ${key}`} onClick={() => void writeSetting(key, false)}>
-                      {writing === key ? <LoaderCircle aria-hidden="true" className="size-3 animate-spin motion-reduce:animate-none" /> : <Save aria-hidden="true" className="size-3" />} Save
-                    </Button>
-                    {stored && (
-                      <Button type="button" size="sm" variant="ghost" className="text-xs text-muted-foreground"
-                        disabled={busy} title="Remove the global override" aria-label={`Reset global override for ${key}`} onClick={() => void writeSetting(key, true)}>
-                        <RotateCcw aria-hidden="true" className="size-3" /> Reset
-                      </Button>
-                    )}
-                    {entry.type === "string" && !secret && !entry.choices?.length && draft.text === "" && !stored && (
-                      <Button type="button" variant="ghost" size="sm" className="text-xs" disabled={busy || draft.mode === "value"}
-                        onClick={() => updateDraft(key, { mode: "value", text: "" })}>Use empty string</Button>
-                    )}
-                  </div>
-
-                  {dirty && <p className="text-[11px] text-muted-foreground">{draft.mode === "inherit" ? "Saving removes the global override." : draft.text === "" ? "Saving sets an explicit empty string." : "Unsaved override"}</p>}
-                  <div id={feedbackId} aria-live="polite" className="text-xs [overflow-wrap:anywhere]">
-                    {feedback?.error && <p role="alert" className="text-destructive">{feedback.error}</p>}
-                    {feedback?.success && <p role="status" className="text-muted-foreground">{feedback.success}</p>}
-                  </div>
-                </div>
-              </article>
-            );
-          })}
+        <div ref={resultsRef}>
+          <div className="sticky top-0 z-10 flex min-h-8 flex-wrap items-center justify-between gap-x-2 bg-background py-1">
+            <p aria-live="polite" className="text-[10.5px] text-muted-foreground">
+              {shown.length ? `${firstRow + 1}–${firstRow + pageRows.length} of ${shown.length} settings` : "0 settings"}
+            </p>
+            {lastPage > 0 && <div className="flex gap-1" role="group" aria-label="Settings pages">
+              <Button type="button" variant="ghost" size="icon-sm" aria-label="Previous settings page" title="Previous settings page"
+                disabled={currentPage === 0} onClick={() => changePage(currentPage - 1)}>
+                <ChevronLeft aria-hidden="true" className="size-4" />
+              </Button>
+              <Button type="button" variant="ghost" size="icon-sm" aria-label="Next settings page" title="Next settings page"
+                disabled={currentPage === lastPage} onClick={() => changePage(currentPage + 1)}>
+                <ChevronRight aria-hidden="true" className="size-4" />
+              </Button>
+            </div>}
+          </div>
+          <div className="@container divide-y border-y">
+            {shown.length === 0 && <p role="status" className="py-6 text-center text-xs text-muted-foreground">No native settings match this search and category.</p>}
+            {pageRows.map(([key, entry]) => (
+              <NativeSettingRow key={key} name={key} entry={entry} controlId={`${id}-${key}`}
+                draft={visibleCatalog.drafts[key]} feedback={visibleCatalog.feedback[key]}
+                busy={busy} saving={writing === key} refreshing={effectiveStale && writing !== undefined}
+                stale={effectiveStale && writing === undefined} updateDraft={updateDraft} writeSetting={writeSetting} />
+            ))}
+          </div>
         </div>
       </>}
     </section>
   );
-}
+});
+
+const NativeSettingRow = memo(function NativeSettingRow({
+  name, entry, controlId, draft, feedback, busy, saving, refreshing, stale, updateDraft, writeSetting,
+}: {
+  name: string;
+  entry: NativeSetting;
+  controlId: string;
+  draft: NativeSettingDraft;
+  feedback?: RowFeedback;
+  busy: boolean;
+  saving: boolean;
+  refreshing: boolean;
+  stale: boolean;
+  updateDraft: (key: string, draft: NativeSettingDraft) => void;
+  writeSetting: (key: string, entry: NativeSetting, draft: NativeSettingDraft, reset: boolean) => Promise<void>;
+}) {
+  const secret = isSecretSetting(name, entry);
+  const dirty = isSettingDirty(name, entry, draft);
+  const descriptionId = `${controlId}-description`;
+  const feedbackId = `${controlId}-feedback`;
+  const choiceValues = entry.type === "boolean" ? booleanChoices : entry.choices;
+  const selected = draft.mode === "inherit" ? "inherit" : `value:${draft.text}`;
+  const choiceLabel = draft.mode === "inherit" ? "Inherit" : draft.text || '"" (empty string)';
+  const structured = entry.type === "array" || entry.type === "record";
+  const stored = entry.stored !== undefined;
+  const describedBy = `${descriptionId} ${feedbackId}`;
+  const effective = effectiveSettingSummary(name, entry);
+  return (
+    <article className="grid min-w-0 gap-2 px-1 py-3 @min-[48rem]:grid-cols-2 @min-[48rem]:gap-6">
+      <div className="min-w-0 space-y-1">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <Label htmlFor={controlId} className="min-w-0 [overflow-wrap:anywhere] font-mono text-xs">{name}</Label>
+          <span className="text-[10px] text-muted-foreground">{entry.group} · {entry.type}{secret && " · credential"}</span>
+        </div>
+        <p id={descriptionId} className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{entry.description || "Native configuration option."}</p>
+      </div>
+
+      <div className="min-w-0 space-y-1.5">
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-2 text-xs">
+          <span className="text-muted-foreground">Effective{stale ? " (last loaded)" : ""}</span>
+          {refreshing ? (
+            <p role="status" className="flex items-center gap-1.5">
+              <LoaderCircle aria-hidden="true" className="size-3 animate-spin motion-reduce:animate-none" /> Refreshing…
+            </p>
+          ) : <pre className="scroll-thin max-h-24 overflow-auto font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{effective}</pre>}
+        </div>
+
+        <p className="text-[11px] text-muted-foreground">
+          Global override: {stored ? secret ? "configured (hidden)" : "stored" : "inherited"}.
+          {secret && " Enter a replacement to save; leaving it blank keeps the current value."}
+        </p>
+
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+          {!!choiceValues?.length && !secret ? (
+            <SettingsSelect id={controlId} aria-describedby={describedBy} value={selected} label={choiceLabel} disabled={busy}
+              onValueChange={(value) => updateDraft(name, value === "inherit" ? { mode: "inherit", text: "" } : { mode: "value", text: value.slice(6) })}>
+              <SettingsSelectOption value="inherit">Inherit</SettingsSelectOption>
+              {draft.mode === "value" && !choiceValues.includes(draft.text) && (
+                <SettingsSelectOption value={selected}>{choiceLabel} (stored)</SettingsSelectOption>
+              )}
+              {choiceValues.map((choice) => (
+                <SettingsSelectOption key={choice} value={`value:${choice}`}>{choice || '"" (empty string)'}</SettingsSelectOption>
+              ))}
+            </SettingsSelect>
+          ) : structured && !secret ? (
+            <textarea id={controlId} rows={4} className={textareaClass} disabled={busy} value={draft.text}
+              placeholder={`Enter a JSON ${entry.type === "array" ? "array" : "object"}`} aria-describedby={describedBy} spellCheck={false}
+              onChange={(event) => updateDraft(name, { mode: "value", text: event.target.value })} />
+          ) : (
+            <Input id={controlId} type={secret ? "password" : entry.type === "number" ? "number" : "text"}
+              step={entry.type === "number" ? "any" : undefined} disabled={busy} value={draft.text}
+              placeholder={secret ? (structured ? "Enter replacement JSON" : "Enter replacement") : draft.mode === "inherit" ? `Inherited: ${effective}` : "Global value"}
+              className="h-7 min-w-0 max-w-sm flex-1 basis-44 font-mono text-xs" autoComplete="off" spellCheck={false}
+              aria-describedby={describedBy} onChange={(event) => updateDraft(name, { mode: "value", text: event.target.value })} />
+          )}
+
+          <Button type="button" size="sm" variant={dirty ? "secondary" : "ghost"} className="text-xs"
+            disabled={busy || !dirty} aria-label={`Save ${name}`} onClick={() => void writeSetting(name, entry, draft, false)}>
+            {saving ? <LoaderCircle aria-hidden="true" className="size-3 animate-spin motion-reduce:animate-none" /> : <Save aria-hidden="true" className="size-3" />} Save
+          </Button>
+          {stored && (
+            <Button type="button" size="sm" variant="ghost" className="text-xs text-muted-foreground"
+              disabled={busy} title="Remove the global override" aria-label={`Reset global override for ${name}`} onClick={() => void writeSetting(name, entry, draft, true)}>
+              <RotateCcw aria-hidden="true" className="size-3" /> Reset
+            </Button>
+          )}
+          {entry.type === "string" && !secret && !entry.choices?.length && draft.text === "" && !stored && (
+            <Button type="button" variant="ghost" size="sm" className="text-xs" disabled={busy || draft.mode === "value"}
+              onClick={() => updateDraft(name, { mode: "value", text: "" })}>Use empty string</Button>
+          )}
+        </div>
+
+        {dirty && <p className="text-[11px] text-muted-foreground">{draft.mode === "inherit" ? "Saving removes the global override." : draft.text === "" ? "Saving sets an explicit empty string." : "Unsaved override"}</p>}
+        <div id={feedbackId} aria-live="polite" className="text-xs [overflow-wrap:anywhere]">
+          {feedback?.error && <p role="alert" className="text-destructive">{feedback.error}</p>}
+          {feedback?.success && <p role="status" className="text-muted-foreground">{feedback.success}</p>}
+        </div>
+      </div>
+    </article>
+  );
+});

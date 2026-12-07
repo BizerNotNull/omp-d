@@ -97,6 +97,39 @@
           await frame();
           await until(() => bottom() && !jump(), "Session change did not reset following");
           passed("session switch resets following");
+
+          const older = Array.from({ length: 28 }, (_, index) => [
+            user(`Windowed prompt ${index}`),
+            assistant(`Windowed response ${index}\n\n${"A paragraph of retained history.\n\n".repeat(4)}`),
+          ]).flat();
+          const last = older.at(-1);
+          last.content.push({ type: "toolCall", id: "windowed-tool", name: "read", arguments: { path: "example.txt" } });
+          older.push({ role: "toolResult", toolCallId: "windowed-tool", toolName: "read", content: [{ type: "text", text: "Windowed tool result" }] });
+          older.push(...Array.from({ length: 20 }, () => ({ ...user("Hidden prompt"), synthetic: true })));
+          store.setState({ session: { sessionId: "scroll-long" }, messages: older });
+          await until(() => host.textContent.includes("Windowed response 27") && bottom(), "Long session did not open at the latest reply");
+          if (host.textContent.includes("Windowed prompt 0")) throw new Error("Opening the session rendered its entire history");
+          if (host.textContent.split("Windowed tool result").length !== 2) throw new Error("Latest tool result was missing or duplicated");
+          passed("switch renders the latest visible history and its tool results");
+
+          const pager = () => [...host.querySelectorAll("button")].find((el) => el.textContent.includes("Load earlier messages"));
+          const firstVisible = pager()?.nextElementSibling;
+          if (!firstVisible) throw new Error("Earlier messages control is missing");
+          const beforePrepend = firstVisible.getBoundingClientRect().top + viewport.scrollTop;
+          viewport.scrollTop = 0;
+          await until(() => pager()?.nextElementSibling !== firstVisible, "Scrolling to the top did not reveal earlier messages");
+          if (Math.abs(firstVisible.getBoundingClientRect().top - beforePrepend) > 2) throw new Error("Prepending history moved the message being read");
+          while (pager()) {
+            const oldest = pager().nextElementSibling;
+            viewport.scrollTop = 0;
+            await until(() => pager()?.nextElementSibling !== oldest, "Could not reach the oldest messages");
+          }
+          if (!host.textContent.includes("Windowed prompt 0")) throw new Error("The start of the conversation is missing");
+          passed("scrolling up reveals all earlier history without losing the reading position");
+
+          store.setState({ session: { sessionId: "scroll-next" }, messages: [user("Short history"), assistant(longText)] });
+          await until(() => host.textContent.includes("Short history") && bottom() && !pager() && !jump(), "A different session inherited the expanded history");
+          passed("expanded history stays within its conversation");
           results.textContent += "All scroll regressions passed.";
         } catch (error) {
           results.textContent += `FAIL ${error.message}`;

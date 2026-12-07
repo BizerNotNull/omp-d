@@ -1,10 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ChevronDown } from "lucide-react";
 import { useAppStore } from "@/lib/omp/store";
 import { Transcript, TranscriptEmpty } from "./Transcript";
 
 export function ChatView() {
-  const status = useAppStore((state) => state.status);
   const sessionId = useAppStore((state) => state.session?.sessionId);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -19,11 +18,7 @@ export function ChatView() {
     lastScrollTop.current = element.scrollTop;
   }
 
-  useEffect(() => {
-    if (status === "ready" && stick.current) scrollToBottom();
-  }, [status]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     stick.current = true;
     setAtBottom(true);
     scrollToBottom();
@@ -44,6 +39,13 @@ export function ChatView() {
     return () => observer.disconnect();
   }, []);
 
+  const updateFollowing = useCallback((element: HTMLDivElement) => {
+    const following = element.scrollHeight - element.scrollTop - element.clientHeight < 96;
+    if (stick.current === following) return;
+    stick.current = following;
+    setAtBottom(following);
+  }, []);
+
   function onScroll() {
     const element = scrollRef.current;
     if (!element) return;
@@ -52,17 +54,14 @@ export function ChatView() {
     lastScrollTop.current = top;
     // Downward motion while following cannot turn following off.
     if (stick.current && top >= previous) return;
-    const following = element.scrollHeight - top - element.clientHeight < 96;
-    if (stick.current === following) return;
-    stick.current = following;
-    setAtBottom(following);
+    updateFollowing(element);
   }
 
   return (
     <div className="relative min-h-0 flex-1">
       <div ref={scrollRef} onScroll={onScroll} className="scroll-thin h-full overflow-y-auto [scrollbar-gutter:stable_both-edges]">
         <div ref={contentRef} className="conversation-lane pt-3 pb-2">
-          <ChatTranscript />
+          <ChatTranscript viewport={scrollRef} onPrepend={updateFollowing} />
         </div>
       </div>
 
@@ -83,9 +82,12 @@ export function ChatView() {
   );
 }
 
-function ChatTranscript() {
+function ChatTranscript({ viewport, onPrepend }: {
+  viewport: RefObject<HTMLDivElement | null>;
+  onPrepend: (element: HTMLDivElement) => void;
+}) {
   const messages = useAppStore((state) => state.messages);
   const pending = useAppStore((state) => state.pending);
   const empty = useAppStore((state) => !state.promptEcho && !state.busy && !state.localExecution) && messages.length === 0 && pending.length === 0;
-  return empty ? <TranscriptEmpty /> : <Transcript messages={messages} pending={pending} />;
+  return empty ? <TranscriptEmpty /> : <Transcript messages={messages} pending={pending} viewport={viewport} onPrepend={onPrepend} />;
 }

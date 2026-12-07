@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Archive, ArrowUpRight, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Lightbulb, LoaderCircle, Pencil, Scissors, Sparkles, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PromptText } from "./PromptText";
@@ -36,6 +36,8 @@ function isAssistant(message: AgentMessage): message is AssistantMessage {
 export function Transcript(props: {
   messages: AgentMessage[];
   pending: Array<{ messageId: string; message: AgentMessage }>;
+  viewport: RefObject<HTMLDivElement | null>;
+  onPrepend: (element: HTMLDivElement) => void;
 }) {
   const sessionId = useAppStore((state) => state.session?.sessionId);
   return <SessionTranscript key={sessionId ?? "no-session"} {...props} />;
@@ -63,12 +65,28 @@ function indexTools(messages: AgentMessage[], base = emptyToolIndex) {
   return results === base.results && callIds === base.callIds ? base : { results, callIds };
 }
 
+const HISTORY_PAGE_SIZE = 16;
+
+function previousHistoryStart(messages: AgentMessage[], end: number, callIds: Set<string>) {
+  let start = end;
+  let remaining = HISTORY_PAGE_SIZE;
+  while (start > 0 && remaining > 0) {
+    const message = messages[--start];
+    if (isUserVisible(message) && !(isToolResult(message) && callIds.has(message.toolCallId))) --remaining;
+  }
+  return start;
+}
+
 function SessionTranscript({
   messages,
   pending,
+  viewport,
+  onPrepend,
 }: {
   messages: AgentMessage[];
   pending: Array<{ messageId: string; message: AgentMessage }>;
+  viewport: RefObject<HTMLDivElement | null>;
+  onPrepend: (element: HTMLDivElement) => void;
 }) {
   const promptEcho = useAppStore((state) => state.promptEcho);
   const toolRuns = useAppStore((state) => state.toolRuns);
@@ -83,6 +101,50 @@ function SessionTranscript({
   const controlsDisabled = busy || branching || treeLoading || status !== "ready" || Boolean(pendingAsyncWork || localExecution)
     || queue.steering.length > 0 || queue.followUp.length > 0;
   const historyTools = useMemo(() => indexTools(messages), [messages]);
+  const [windowStart, setWindowStart] = useState(() => {
+    const index = previousHistoryStart(messages, messages.length, historyTools.callIds);
+    return { index, message: messages[index] };
+  });
+  let start = windowStart.index;
+  // Appends keep the same start. Rehydrating or replacing a branch gets a fresh tail.
+  if (messages[start] !== windowStart.message) {
+    start = previousHistoryStart(messages, messages.length, historyTools.callIds);
+    setWindowStart({ index: start, message: messages[start] });
+  }
+  const earlierButton = useRef<HTMLButtonElement>(null);
+  const prependAnchor = useRef<{ row: Element; top: number } | null>(null);
+  const loadEarlier = useCallback(() => {
+    if (start === 0 || prependAnchor.current) return;
+    const scroller = viewport.current;
+    if (!scroller) return;
+    // A prepend can advance scrollTop before the user's upward scroll event arrives.
+    onPrepend(scroller);
+    const row = earlierButton.current?.nextElementSibling;
+    if (row) prependAnchor.current = { row, top: row.getBoundingClientRect().top };
+    const index = previousHistoryStart(messages, start, historyTools.callIds);
+    setWindowStart({ index, message: messages[index] });
+  }, [messages, start, historyTools.callIds, viewport, onPrepend]);
+
+  useLayoutEffect(() => {
+    const anchor = prependAnchor.current;
+    prependAnchor.current = null;
+    const scroller = viewport.current;
+    if (scroller && anchor?.row.isConnected) {
+      scroller.scrollTop += anchor.row.getBoundingClientRect().top - anchor.top;
+    }
+  }, [start, viewport]);
+
+  useEffect(() => {
+    const button = earlierButton.current;
+    const root = viewport.current;
+    if (!button || !root) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) loadEarlier();
+    }, { root });
+    observer.observe(button);
+    return () => observer.disconnect();
+  }, [loadEarlier, viewport]);
+
   // Text-only stream updates leave the settled tool index and rows unchanged.
   const { results, callIds } = useMemo(() => indexTools(pending.map(({ message }) => message), historyTools), [pending, historyTools]);
   const waitingForMessage = busy
@@ -127,9 +189,15 @@ function SessionTranscript({
     return <SystemNote key={key} message={message} />;
   }, [messageBranches, controlsDisabled, results, callIds, toolRuns]);
 
-  const history = useMemo(() => messages.map((message, index) => renderMessage(message, index, false)), [messages, renderMessage]);
+  const history = useMemo(() => {
+    const rows = [];
+    for (let index = start; index < messages.length; index++) {
+      rows.push(renderMessage(messages[index], index, false));
+    }
+    return rows;
+  }, [messages, start, renderMessage]);
   // Keep one flat keyed list so settling a reply preserves its component state.
-  const items = history.slice();
+  const items = promptEcho || pending.length ? history.slice() : history;
   if (promptEcho) {
     items.push(<UserBubble key={promptEcho.id} message={promptEcho.message} disabled />);
   }
@@ -139,6 +207,12 @@ function SessionTranscript({
 
   return (
     <div className="flex flex-col gap-2">
+      {start > 0 && (
+        <Button ref={earlierButton} type="button" variant="ghost" size="sm"
+          className="self-center text-muted-foreground [overflow-anchor:none]" onClick={loadEarlier}>
+          Load earlier messages
+        </Button>
+      )}
       {items}
       {localExecution && <ExecutionCard {...localExecution} running />}
       {waitingForMessage && <InferenceSpinner />}
@@ -312,7 +386,7 @@ function AssistantBlock({
   if (!hasVisible && !error && !streaming) return null;
 
   return (
-    <article aria-label="Assistant response" className="anim-in min-w-0 py-1.5">
+    <article aria-label="Assistant response" className={cn("min-w-0 py-1.5", streaming && "anim-in")}>
       {!hasVisible && !error && streaming && <InferenceSpinner />}
 
       {blocks.map((block, index) => {

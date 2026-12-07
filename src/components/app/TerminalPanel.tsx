@@ -8,8 +8,9 @@ import { TerminalSession, terminalError } from "@/lib/terminal/session";
 import { cn } from "@/lib/utils";
 import "@xterm/xterm/css/xterm.css";
 
-type ShellStatus = { state: "starting" | "running" } | { state: "exited"; code: number } | { state: "error"; message: string };
-type TerminalTab = { id: string; number: number };
+type ShellStatus = { state: "starting" | "running" | "closed" } | { state: "error"; message: string };
+type TerminalTab = { id: string; number: number; error?: string };
+type TerminalTabs = { tabs: TerminalTab[]; activeId?: string };
 
 export interface TerminalPanelProps {
   cwd: string;
@@ -95,11 +96,7 @@ function ShellView({ cwd, visible, tabId, onStatus }: {
         if (event.type === "data") {
           terminal.write(new Uint8Array(event.data));
         } else if (event.type === "exit") {
-          terminal.options.disableStdin = true;
-          // xterm queues this after all preceding raw output, including split UTF-8 sequences.
-          terminal.write(`\r\n[Process exited with code ${event.code}]\r\n`, () => {
-            if (!disposed) onStatus(tabId, { state: "exited", code: event.code });
-          });
+          onStatus(tabId, { state: "closed" });
         } else {
           onStatus(tabId, { state: "error", message: event.message });
           terminal.write(`\r\n[Terminal error: ${event.message.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")}]\r\n`);
@@ -162,29 +159,29 @@ function heightBounds() {
 }
 
 export function TerminalPanel({ cwd, open, onHide }: TerminalPanelProps) {
-  const [tabs, setTabs] = useState<TerminalTab[]>([]);
-  const [activeId, setActiveId] = useState<string>();
-  const [statuses, setStatuses] = useState<Record<string, ShellStatus>>({});
+  const [{ tabs, activeId }, setTabState] = useState<TerminalTabs>({ tabs: [] });
   const [height, setHeight] = useState(() => Math.min(280, heightBounds().max));
   const [maximized, setMaximized] = useState(false);
   const [bounds, setBounds] = useState(heightBounds);
-  const initialized = useRef(false);
+  const previous = useRef({ open: false, hasTabs: false });
   const nextNumber = useRef(1);
   const dragRef = useRef<{ y: number; height: number } | null>(null);
 
   const addTab = useCallback(() => {
     const tab = { id: crypto.randomUUID(), number: nextNumber.current++ };
-    setTabs((current) => [...current, tab]);
-    setActiveId(tab.id);
+    setTabState((current) => ({ tabs: [...current.tabs, tab], activeId: tab.id }));
   }, []);
 
   useEffect(() => {
-    // An unopened, mounted panel must never execute a shell.
-    if (open && !initialized.current) {
-      initialized.current = true;
+    const hasTabs = tabs.length > 0;
+    if (!hasTabs && previous.current.hasTabs) {
+      onHide();
+    } else if (!hasTabs && open && !previous.current.open) {
       addTab();
     }
-  }, [open, addTab]);
+    previous.current.open = open;
+    previous.current.hasTabs = hasTabs;
+  }, [open, tabs.length, onHide, addTab]);
 
   useEffect(() => {
     const resize = () => {
@@ -197,18 +194,28 @@ export function TerminalPanel({ cwd, open, onHide }: TerminalPanelProps) {
   }, []);
 
   const onStatus = useCallback((id: string, status: ShellStatus) => {
-    setStatuses((current) => ({ ...current, [id]: status }));
+    setTabState((current) => {
+      const index = current.tabs.findIndex((tab) => tab.id === id);
+      const tab = current.tabs[index];
+      if (!tab) return current;
+      if (status.state === "closed") {
+        return {
+          tabs: current.tabs.filter((item) => item.id !== id),
+          activeId: current.activeId === id
+            ? (current.tabs[index + 1] ?? current.tabs[index - 1])?.id
+            : current.activeId,
+        };
+      }
+      const error = status.state === "error" ? status.message : undefined;
+      if (tab.error === error) return current;
+      return { ...current, tabs: current.tabs.with(index, { ...tab, error }) };
+    });
   }, []);
 
-  const closeTab = (id: string) => {
-    const index = tabs.findIndex((tab) => tab.id === id);
-    if (activeId === id) setActiveId(tabs[index + 1]?.id ?? tabs[index - 1]?.id);
-    setTabs((current) => current.filter((tab) => tab.id !== id));
-    setStatuses((current) => {
-      const next = { ...current };
-      delete next[id];
-      return next;
-    });
+  const setActiveId = (id: string) => {
+    setTabState((current) => current.activeId !== id && current.tabs.some((tab) => tab.id === id)
+      ? { ...current, activeId: id }
+      : current);
   };
 
   const changeHeight = (next: number) => {
@@ -231,10 +238,10 @@ export function TerminalPanel({ cwd, open, onHide }: TerminalPanelProps) {
     if (!dragRef.current) return;
     changeHeight(dragRef.current.height + dragRef.current.y - event.clientY);
   };
-  const activeStatus = activeId ? statuses[activeId] : undefined;
+  const activeError = tabs.find((tab) => tab.id === activeId)?.error;
 
   return (
-    <section aria-label="Terminal panel" className={cn("min-h-0 flex-col border-t bg-background", maximized ? "absolute inset-0 z-20" : "relative shrink-0", open ? "flex" : "hidden")} style={maximized ? undefined : { height }}>
+    <section aria-label="Terminal panel" className={cn("min-h-0 flex-col border-t bg-background", maximized ? "absolute inset-0 z-20" : "relative shrink-0", open && tabs.length > 0 ? "flex" : "hidden")} style={maximized ? undefined : { height }}>
       <div
         role="separator"
         aria-label="Resize terminal panel"
@@ -266,8 +273,7 @@ export function TerminalPanel({ cwd, open, onHide }: TerminalPanelProps) {
         <span className="text-xs font-medium">Terminal</span>
         <div role="tablist" aria-label="Terminal tabs" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {tabs.map((tab) => {
-            const status = statuses[tab.id];
-            const label = `Shell ${tab.number}${status?.state === "exited" ? ` · exited ${status.code}` : status?.state === "error" ? " · error" : ""}`;
+            const label = `Shell ${tab.number}${tab.error !== undefined ? " · error" : ""}`;
             return (
               <div key={tab.id} className={cn("flex shrink-0 items-center rounded-md text-xs", activeId === tab.id ? "bg-muted text-foreground" : "text-muted-foreground")}>
                 <button
@@ -291,7 +297,7 @@ export function TerminalPanel({ cwd, open, onHide }: TerminalPanelProps) {
                     document.getElementById(`terminal-tab-${tabs[index].id}`)?.focus();
                   }}
                 >{label}</button>
-                <Button variant="ghost" size="icon-xs" aria-label={`Close shell ${tab.number}`} title={`Close shell ${tab.number}`} onClick={() => closeTab(tab.id)}><X className="size-3" /></Button>
+                <Button variant="ghost" size="icon-xs" aria-label={`Close shell ${tab.number}`} title={`Close shell ${tab.number}`} onClick={() => onStatus(tab.id, { state: "closed" })}><X className="size-3" /></Button>
               </div>
             );
           })}
@@ -300,11 +306,9 @@ export function TerminalPanel({ cwd, open, onHide }: TerminalPanelProps) {
         <Button variant="ghost" size="icon-xs" aria-label={maximized ? "Restore terminal panel" : "Maximize terminal panel"} title={maximized ? "Restore panel" : "Maximize panel"} onClick={() => setMaximized((value) => !value)}>{maximized ? <Minimize2 /> : <Maximize2 />}</Button>
         <Button variant="ghost" size="icon-xs" aria-label="Hide terminal panel" title="Hide terminal (Ctrl+`)" onClick={onHide}><ChevronDown /></Button>
       </div>
-      {activeStatus?.state === "error" && <div role="alert" className="max-h-20 shrink-0 overflow-auto break-words border-b px-3 py-1.5 text-xs text-destructive">{activeStatus.message}</div>}
-      {activeStatus?.state === "exited" && <div role="status" className="shrink-0 px-3 pt-1 text-xs text-muted-foreground">Process exited with code {activeStatus.code}. Open a new terminal to start another shell.</div>}
+      {activeError !== undefined && <div role="alert" className="max-h-20 shrink-0 overflow-auto break-words border-b px-3 py-1.5 text-xs text-destructive">{activeError}</div>}
       <div className="relative m-2 min-h-0 flex-1">
         {tabs.map((tab) => <ShellView key={tab.id} cwd={cwd} visible={open && activeId === tab.id} tabId={tab.id} onStatus={onStatus} />)}
-        {tabs.length === 0 && <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground"><span>No terminals open.</span><Button size="xs" variant="outline" onClick={addTab}><Plus className="size-3" />New terminal</Button></div>}
       </div>
     </section>
   );

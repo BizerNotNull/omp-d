@@ -106,10 +106,18 @@ test("switching retains background execution, drafts, dialogs and command owners
   expect(useAppStore.getState().pending).toEqual([]);
   expect(useAppStore.getState().dialogs[0].title).toBe("Second confirmation");
   expect(useAppStore.getState().openSessions.find((entry) => entry.id === first.activeRuntimeId)).toMatchObject({ busy: true, dialogs: 1 });
+  const selected = useAppStore.getState();
+  const updated = { ...message, content: [{ type: "text", text: "background output continued" }] };
+  frame(firstOwner, { type: "message_update", messageId: "background", message: updated });
+  expect(useAppStore.getState()).toBe(selected);
   await second.switchSession("D:\\sessions\\1.jsonl");
   expect(useAppStore.getState().startInfo?.generation).toBe(firstOwner);
   expect(useAppStore.getState().activeRuntimeId).toBe(first.activeRuntimeId);
+  expect(useAppStore.getState().pending[0].message).toEqual(updated);
+  const sidebar = useAppStore.getState().openSessions;
+  frame(firstOwner, { type: "message_update", messageId: "background", message });
   expect(useAppStore.getState().pending[0].message).toEqual(message);
+  expect(useAppStore.getState().openSessions).toBe(sidebar);
   expect(useAppStore.getState().draftText).toBe("first draft");
   expect(useAppStore.getState().dialogs[0].title).toBe("First confirmation");
   await useAppStore.getState().answerDialog("same-id", { confirmed: true });

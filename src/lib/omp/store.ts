@@ -1173,9 +1173,6 @@ const runtime = create<AppState>()((set, get) => ({
   setEditorText: (text) => set((state) => ({ draftText: text, draftImages: [], editorToken: state.editorToken + 1 })),
 
   applyFrame: (frame) => {
-    if (frame.type === "message_start" || frame.type === "message_update" || frame.type === "message_end") {
-      runtimeModifiedTimes.set(id, Date.now());
-    }
     switch (frame.type) {
       case "btw_record": {
         const record = frame.record as BtwRecord | undefined;
@@ -1268,6 +1265,8 @@ const runtime = create<AppState>()((set, get) => ({
         if (!messageId || !message) return;
         set((state) => {
           const exists = state.pending.some((entry) => entry.messageId === messageId);
+          // Chunks refresh the reply; message boundaries refresh sidebar recency.
+          if (frame.type === "message_start" || !exists) runtimeModifiedTimes.set(id, Date.now());
           return {
             pending: exists
               ? state.pending.map((entry) => (entry.messageId === messageId ? { messageId, message } : entry))
@@ -1282,6 +1281,7 @@ const runtime = create<AppState>()((set, get) => ({
         const messageId = String(frame.messageId ?? "");
         const message = frame.message as AgentMessage | undefined;
         if (!message) return;
+        runtimeModifiedTimes.set(id, Date.now());
         set((state) => {
           const pending = state.pending.filter((entry) => entry.messageId !== messageId);
           const key = messageKey(message);
@@ -1845,27 +1845,32 @@ function hasSessionActivity(state: AppState): boolean {
     || state.statusMarks["ompd:plan"] === "active" || state.statusMarks["ompd:plan"] === "paused");
 }
 
+function publishActiveRuntime(active: AppState, openSessions = useAppStore.getState().openSessions) {
+  const { sessionListing, sessionsLoading } = useSessionNavigation.getState();
+  useAppStore.setState({ ...active, openSessions, sessionListing, sessionsLoading }, true);
+}
+
 function publishRuntimes() {
+  const { sessionListing } = useSessionNavigation.getState();
   const openSessions = [...runtimes].filter(([, { store, path }]) =>
     path || hasSessionActivity(store.getState())).map(([id, { store, path }]): OpenSession => {
     const state = store.getState();
+    const sessionPath = state.session?.sessionFile ?? path;
+    const pathKey = sessionPathKey(sessionPath);
     return {
       id,
       sessionId: state.session?.sessionId,
-      path: state.session?.sessionFile ?? path,
+      path: sessionPath,
       cwd: state.cwd,
       title: sessionTitle(state.session),
       modifiedMs: Math.max(runtimeModifiedTimes.get(id) ?? 0,
-        useSessionNavigation.getState().sessionListing?.sessions.find((session) =>
-          sessionPathKey(session.path) === sessionPathKey(state.session?.sessionFile ?? path))?.modifiedMs ?? 0),
+        sessionListing?.sessions.find((session) => sessionPathKey(session.path) === pathKey)?.modifiedMs ?? 0),
       busy: state.busy || Boolean(state.localExecution || state.session?.hasPendingAsyncWork),
       dialogs: state.dialogs.length,
       status: state.status,
     };
   });
-  const navigation = useSessionNavigation.getState();
-  useAppStore.setState({ ...activeRuntime.getState(), openSessions,
-    sessionListing: navigation.sessionListing, sessionsLoading: navigation.sessionsLoading }, true);
+  publishActiveRuntime(activeRuntime.getState(), openSessions);
   const active = activeRuntime.getState();
   if (active.cwd) {
     const key = startupKey(active.cwd, active.preferences);
@@ -1885,7 +1890,31 @@ function publishRuntimes() {
   }
 }
 
-activeRuntime.subscribe(publishRuntimes);
+function subscribeRuntime(runtime: RuntimeStore) {
+  const id = runtime.getState().activeRuntimeId;
+  const entry = runtimes.get(id)!;
+  let path = entry.path;
+  let modified = runtimeModifiedTimes.get(id);
+  runtime.subscribe((state, previous) => {
+    const nextModified = runtimeModifiedTimes.get(id);
+    const summaryChanged = state.cwd !== previous.cwd || state.session !== previous.session
+      || state.status !== previous.status || state.busy !== previous.busy
+      || Boolean(state.localExecution) !== Boolean(previous.localExecution)
+      || state.dialogs.length !== previous.dialogs.length || path !== entry.path || nextModified !== modified
+      || hasSessionActivity(state) !== hasSessionActivity(previous);
+    path = entry.path;
+    modified = nextModified;
+    // Background content stays in its own store until selected. Only summary
+    // changes need to rebuild the sidebar and persist the selected runtime.
+    if (summaryChanged || (runtime === activeRuntime && state.preferences !== previous.preferences)) {
+      publishRuntimes();
+    } else if (runtime === activeRuntime) {
+      publishActiveRuntime(state);
+    }
+  });
+}
+
+subscribeRuntime(activeRuntime);
 
 function selectRuntime(id: number) {
   const entry = runtimes.get(id);
@@ -1928,7 +1957,7 @@ async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "d
   const store = spare?.store ?? createRuntimeStore(id, path);
   store.setState({ preferences, ...draft });
   runtimes.set(id, { store, path });
-  store.subscribe(publishRuntimes);
+  subscribeRuntime(store);
   selectRuntime(id);
   if (!spare) await store.getState().connect(cwd);
   if (activeRuntime === store && store.getState().status === "ready") prewarmRuntime(cwd, preferences);

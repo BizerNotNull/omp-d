@@ -138,7 +138,7 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
           </div>
         </div>
       </div>
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 [overflow-anchor:none]" onScroll={(event) => {
+      <div ref={scrollRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 [overflow-anchor:none]" onScroll={(event) => {
         const element = event.currentTarget;
         setViewport({ top: element.scrollTop, height: element.clientHeight });
         if (!replacing && !restoration.current.pending) rememberScroll(scrollKey, element.scrollTop);

@@ -213,7 +213,6 @@ export function AppShell() {
       void app.switchSession(match.path, match.cwd);
       return;
     }
-    navigation.setView("recent");
     navigation.setQuery(query);
     sessionSearchRef.current?.focus();
   }

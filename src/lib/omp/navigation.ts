@@ -2,8 +2,6 @@ import { invoke } from "@/lib/diagnostics";
 import { create } from "zustand";
 import type { SessionListing, SessionSummary } from "./types";
 
-export type SessionView = "recent" | "running" | "pinned";
-
 /** Windows paths are case insensitive; Unix paths are not. */
 export function sessionPathKey(path: string | undefined): string {
   if (!path) return "";
@@ -19,7 +17,6 @@ export function sessionPathKey(path: string | undefined): string {
 }
 
 interface NavigationPreferences {
-  view: SessionView;
   worktreeScope: string;
   query: string;
   pinnedSessions: string[];
@@ -41,7 +38,6 @@ export interface SessionNavigationState extends NavigationPreferences {
   switchingProject?: string;
   switchingWorktree?: string;
   selectProject: (cwd: string) => Promise<void>;
-  setView: (view: SessionView) => void;
   setWorktreeScope: (scope: string) => void;
   setQuery: (query: string) => void;
   toggleSessionPin: (path: string) => void;
@@ -54,7 +50,7 @@ export interface SessionNavigationState extends NavigationPreferences {
 
 const STORAGE_KEY = "ompd:sessionNavigation";
 const defaults: NavigationPreferences = {
-  view: "recent", worktreeScope: "all", query: "", pinnedSessions: [], pinnedWorktrees: [],
+  worktreeScope: "all", query: "", pinnedSessions: [], pinnedWorktrees: [],
   recentWorktrees: [], recentProjects: [], lastWorktreeByProject: {}, lastSessionByWorktree: {}, scrollPositionByScope: {},
 };
 function preferences(): NavigationPreferences {
@@ -66,7 +62,6 @@ function preferences(): NavigationPreferences {
       value && typeof value === "object" && !Array.isArray(value)
         ? Object.fromEntries(Object.entries(value).filter(([, entry]) => typeof entry === kind)) : {};
     return {
-      view: ["recent", "running", "pinned"].includes(saved.view) ? saved.view : "recent",
       worktreeScope: typeof saved.worktreeScope === "string" ? saved.worktreeScope : "all",
       query: typeof saved.query === "string" ? saved.query : "",
       pinnedSessions: strings(saved.pinnedSessions), pinnedWorktrees: strings(saved.pinnedWorktrees),
@@ -94,8 +89,7 @@ const requests = new Map<string, number>();
 let selectionRequest = 0;
 let searchTimer: number | undefined;
 function cacheKey(state: SessionNavigationState): string {
-  return JSON.stringify([sessionPathKey(state.repositoryCwd), sessionPathKey(state.worktreeScope),
-    state.query.trim(), state.view, [...state.pinnedSessions].map(sessionPathKey).sort()]);
+  return JSON.stringify([sessionPathKey(state.repositoryCwd), sessionPathKey(state.worktreeScope), state.query.trim()]);
 }
 function toggle(paths: string[], path: string): string[] {
   const key = sessionPathKey(path);
@@ -158,7 +152,6 @@ async function fetchPage(more: boolean): Promise<void> {
         cursor,
         scope: state.query.trim() || state.worktreeScope === "all" ? undefined : state.worktreeScope,
         query: state.query.trim() || undefined,
-        paths: state.view === "pinned" ? state.pinnedSessions : undefined,
       });
       if (requests.get(key) !== request) return;
       for (const session of result.sessions) sessions.set(sessionPathKey(session.path), session);
@@ -195,10 +188,9 @@ async function fetchPage(more: boolean): Promise<void> {
 
 export const useSessionNavigation = create<SessionNavigationState>()((set, get) => ({
   ...preferences(), sessionsLoading: false, replacingSessions: false, loadingMore: false,
-  setView: (view) => { if (view !== get().view) activateFilters({ view }); },
   setWorktreeScope: (worktreeScope) => { ++selectionRequest; activateFilters({ worktreeScope }); },
   setQuery: (query) => { if (query !== get().query) activateFilters({ query }); },
-  toggleSessionPin: (path) => activateFilters({ pinnedSessions: toggle(get().pinnedSessions, path) }),
+  toggleSessionPin: (path) => set({ pinnedSessions: toggle(get().pinnedSessions, path) }),
   toggleWorktreePin: (cwd) => set({ pinnedWorktrees: toggle(get().pinnedWorktrees, cwd) }),
   rememberScroll: (key, offset) => set({ scrollPositionByScope: { ...get().scrollPositionByScope, [key]: offset } }),
   loadMore: () => fetchPage(true),
@@ -214,7 +206,7 @@ export const useSessionNavigation = create<SessionNavigationState>()((set, get) 
       const root = listing.repositoryCwd;
       const remembered = get().lastWorktreeByProject[sessionPathKey(root)];
       const target = listing.directories.find((item) => sessionPathKey(item.cwd) === sessionPathKey(remembered))?.cwd ?? cwd;
-      set({ repositoryCwd: root, sessionListing: listing, query: "", view: "recent" });
+      set({ repositoryCwd: root, sessionListing: listing, query: "" });
       await get().selectWorktree(target);
     } catch (error) {
       set({ error: error instanceof Error ? error.message : String(error) });
@@ -255,8 +247,8 @@ export const useSessionNavigation = create<SessionNavigationState>()((set, get) 
 
 let serializedPreferences = "";
 useSessionNavigation.subscribe((state) => {
-  const { view, worktreeScope, query, pinnedSessions, pinnedWorktrees, recentWorktrees, recentProjects, lastWorktreeByProject, lastSessionByWorktree, scrollPositionByScope } = state;
-  const serialized = JSON.stringify({ view, worktreeScope, query, pinnedSessions, pinnedWorktrees, recentWorktrees, recentProjects, lastWorktreeByProject, lastSessionByWorktree, scrollPositionByScope });
+  const { worktreeScope, query, pinnedSessions, pinnedWorktrees, recentWorktrees, recentProjects, lastWorktreeByProject, lastSessionByWorktree, scrollPositionByScope } = state;
+  const serialized = JSON.stringify({ worktreeScope, query, pinnedSessions, pinnedWorktrees, recentWorktrees, recentProjects, lastWorktreeByProject, lastSessionByWorktree, scrollPositionByScope });
   if (serialized === serializedPreferences) return;
   serializedPreferences = serialized;
   try { localStorage.setItem(STORAGE_KEY, serialized); } catch { /* Navigation remains available when storage is full. */ }

@@ -25,7 +25,6 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
   const renameSession = useAppStore((state) => state.renameSession);
   const selectRuntime = useAppStore((state) => state.selectRuntime);
   const openSessions = useAppStore((state) => state.openSessions);
-  const view = useSessionNavigation((state) => state.view);
   const scope = useSessionNavigation((state) => state.worktreeScope);
   const query = useSessionNavigation((state) => state.query);
   const listing = useSessionNavigation((state) => state.sessionListing);
@@ -34,7 +33,6 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
   const loadingMore = useSessionNavigation((state) => state.loadingMore);
   const error = useSessionNavigation((state) => state.error);
   const pins = useSessionNavigation((state) => state.pinnedSessions);
-  const setView = useSessionNavigation((state) => state.setView);
   const setQuery = useSessionNavigation((state) => state.setQuery);
   const selectWorktree = useSessionNavigation((state) => state.selectWorktree);
   const togglePin = useSessionNavigation((state) => state.toggleSessionPin);
@@ -53,7 +51,8 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
   const [renameDraft, setRenameDraft] = useState<{ runtimeId: number; value: string }>();
   const activeRename = renameDraft?.runtimeId === activeRuntimeId ? renameDraft : undefined;
   const project = repositoryCwd ?? cwd ?? "";
-  const scrollKey = JSON.stringify([sessionPathKey(project), view, scope, query]);
+  // Keep the saved scroll position from the former Recent view.
+  const scrollKey = JSON.stringify([sessionPathKey(project), "recent", scope, query]);
   const pinnedKeys = useMemo(() => new Set(pins.map(sessionPathKey)), [pins]);
   const rows = useMemo(() => {
     if (replacing) return [];
@@ -78,15 +77,13 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
     }
     return result.filter((item) => {
       if (!query && scope !== "all" && sessionPathKey(item.cwd) !== sessionPathKey(scope)) return false;
-      if (view === "running" && !item.runtime?.busy) return false;
-      if (view === "pinned" && !pinnedKeys.has(sessionPathKey(item.path))) return false;
       if (query && !saved.has(sessionPathKey(item.path))) {
         const directory = directories.find((entry) => sessionPathKey(entry.cwd) === sessionPathKey(item.cwd));
         if (!`${item.title} ${item.cwd} ${directory?.branch ?? ""}`.toLowerCase().includes(query.toLowerCase())) return false;
       }
       return true;
     }).sort((a, b) => b.modifiedMs - a.modifiedMs || a.key.localeCompare(b.key));
-  }, [replacing, listing, openSessions, cwd, scope, view, query, pinnedKeys]);
+  }, [replacing, listing, openSessions, cwd, scope, query]);
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -115,7 +112,7 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
 
   const start = Math.max(0, Math.floor(viewport.top / ROW_HEIGHT) - 4);
   const end = Math.min(rows.length, Math.ceil((viewport.top + viewport.height) / ROW_HEIGHT) + 4);
-  const listLabel = query ? "Search results" : `${view[0].toUpperCase()}${view.slice(1)} sessions`;
+  const listLabel = query ? "Search results" : "Recent sessions";
 
   return (
     <aside aria-label="Project and session navigation" className="flex w-[280px] min-w-0 max-w-[70vw] shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
@@ -127,18 +124,11 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
           {query && scope !== "all" && <p className="px-1 text-[10px] text-muted-foreground">Searching all project Worktrees</p>}
         </div>
       </div>
-      <div className="shrink-0 space-y-3 px-3 pt-3 pb-2">
-        <div className="flex items-center gap-1.5">
-          <SearchInput ref={searchRef} className="flex-1" aria-label="Search project sessions" placeholder="Search project sessions…" value={query} onChange={(event) => setQuery(event.target.value)} clear={query ? { label: "Clear session search", onClick: () => setQuery("") } : undefined} />
-          <Button type="button" variant="ghost" size="icon" aria-label="New Session" title="New Session" disabled={!cwd || conversationPending} onClick={() => void newSession()}><MessageSquarePlus aria-hidden="true" strokeWidth={1.5} /></Button>
-        </div>
-        <div>
-          <div aria-label="Session views" className="flex rounded-lg border border-sidebar-border p-0.5">
-            {(["recent", "running", "pinned"] as const).map((candidate) => <button type="button" key={candidate} aria-pressed={candidate === view} onClick={() => setView(candidate)} className={cn("min-w-0 flex-1 rounded-md px-1 py-1.5 text-[11px] capitalize focus-visible:ring-2 focus-visible:ring-ring", candidate === view ? "bg-sidebar-accent font-medium" : "text-muted-foreground hover:text-foreground")}>{candidate}</button>)}
-          </div>
-        </div>
+      <div className="flex shrink-0 items-center gap-1.5 px-3 pt-3 pb-2">
+        <SearchInput ref={searchRef} className="flex-1" aria-label="Search project sessions" placeholder="Search project sessions…" value={query} onChange={(event) => setQuery(event.target.value)} clear={query ? { label: "Clear session search", onClick: () => setQuery("") } : undefined} />
+        <Button type="button" variant="ghost" size="icon" aria-label="New Session" title="New Session" disabled={!cwd || conversationPending} onClick={() => void newSession()}><MessageSquarePlus aria-hidden="true" strokeWidth={1.5} /></Button>
       </div>
-      <div ref={scrollRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 [overflow-anchor:none]" onScroll={(event) => {
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 [overflow-anchor:none]" onScroll={(event) => {
         const element = event.currentTarget;
         setViewport({ top: element.scrollTop, height: element.clientHeight });
         if (!replacing && !restoration.current.pending) rememberScroll(scrollKey, element.scrollTop);
@@ -175,7 +165,7 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
             </div>;
           })}
         </div>
-        {!rows.length && !replacing && !loadingMore && !error && <p className="px-2 py-8 text-center text-[11px] text-muted-foreground">{query ? "No matching sessions." : view === "running" ? "No Agent tasks running." : view === "pinned" ? "Pin a session to save it here." : "No sessions in this view."}</p>}
+        {!rows.length && !replacing && !loadingMore && !error && <p className="px-2 py-8 text-center text-[11px] text-muted-foreground">{query ? "No matching sessions." : "No sessions yet."}</p>}
         {!replacing && error && <div role="alert" className="p-2 text-[11px] text-destructive">{error}<button type="button" className="mt-2 block underline" onClick={() => void refresh()}>Retry loading sessions</button></div>}
         {(replacing || loadingMore) && <p role="status" className="flex items-center justify-center gap-2 p-3 text-[11px] text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />{replacing ? "Loading sessions…" : "Loading older sessions…"}</p>}
         {!replacing && !loadingMore && !error && listing?.nextCursor && <button type="button" disabled={loading} onClick={() => void loadMore()} className="w-full p-3 text-[10px] text-muted-foreground hover:text-foreground">Load older sessions</button>}

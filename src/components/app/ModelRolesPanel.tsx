@@ -1,10 +1,13 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, Pencil, Plus, RefreshCw, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, Pencil, Plus, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
+import { SearchInput } from "@/components/ui/search-input";
 import type { NativeSetting } from "@/lib/omp/native-settings";
 import type { Model } from "@/lib/omp/types";
 import { cn } from "@/lib/utils";
+import { pickerRowClass } from "./picker-styles";
 
 const PRIMARY = "modelRoles";
 const FALLBACKS = "retry.fallbackChains";
@@ -74,6 +77,107 @@ function acceptsRole(role: string | undefined, model: Model) {
   }
 }
 
+function ModelSelector({ label, value, models, aliases, wildcards, showEffort, invalid, onChange }: {
+  label: string;
+  value?: string;
+  models: readonly (readonly [string, Model])[];
+  aliases: readonly string[];
+  wildcards?: readonly string[];
+  showEffort: boolean;
+  invalid?: boolean;
+  onChange: (value: string | undefined) => void;
+}) {
+  const [custom, setCustom] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [index, setIndex] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  const id = useId();
+  const effort = showEffort && value && !value.includes(",") ? value.match(effortSuffix)?.[1] : undefined;
+  const base = effort ? value?.slice(0, -effort.length - 1) : value;
+  const model = models.find(([selector]) => selector === base)?.[1];
+  const supported = model?.thinking;
+  const efforts = model?.reasoning === false ? [] : supported?.length
+    ? fallbackEfforts.filter((level) => level === "off" || level === "auto" || supported.includes(level))
+    : fallbackEfforts;
+  const search = query.trim().toLowerCase();
+  const choices: { selector: string; detail?: string }[] = [];
+  if (open) {
+    if (search) {
+      for (const selector of aliases) if (selector.includes(search)) choices.push({ selector });
+      for (const selector of wildcards ?? []) if (selector.includes(search)) choices.push({ selector });
+    }
+    for (const [selector, entry] of models) {
+      if (choices.length >= 50) break;
+      if (!search ? entry.available === false : !selector.toLowerCase().includes(search) && !entry.name?.toLowerCase().includes(search)) continue;
+      choices.push({ selector, detail: entry.available === false ? "Unavailable" : undefined });
+    }
+    if (!search && choices.length === 0) {
+      for (const selector of aliases) choices.push({ selector });
+    }
+  }
+
+  function choose(selector: string | undefined) {
+    setCustom(false);
+    setOpen(false);
+    if (selector === undefined || selector !== base) onChange(selector);
+  }
+
+  return <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+    <Popover open={open} onOpenChange={(next) => {
+      setOpen(next);
+      if (next) { setQuery(""); setIndex(0); }
+    }}>
+      <PopoverTrigger type="button" aria-label={label} aria-invalid={invalid}
+        className={cn(selectClass, "flex flex-1 basis-44 items-center justify-between gap-2 text-left")}>
+        <span className="min-w-0 truncate">{custom ? "Custom selector" : base || (wildcards ? "Choose a model" : "Inherit model")}</span>
+        <ChevronDown aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-96 max-w-[calc(100vw-24px)] gap-2">
+        <PopoverTitle className="px-1 text-xs">{label}</PopoverTitle>
+        <SearchInput autoFocus role="combobox" aria-label={`Search ${label.toLowerCase()} options`} aria-autocomplete="list" aria-expanded="true"
+          aria-controls={`${id}-list`} aria-activedescendant={choices[index] ? `${id}-${index}` : undefined}
+          placeholder="Search models, providers, or @roles…" value={query} onChange={(event) => { setQuery(event.target.value); setIndex(0); list.current?.scrollTo({ top: 0 }); }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              const next = Math.max(0, Math.min(choices.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+              setIndex(next);
+              list.current?.children[next]?.scrollIntoView({ block: "nearest" });
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              if (choices[index]) choose(choices[index].selector);
+            }
+          }} />
+        <div ref={list} id={`${id}-list`} role="listbox" aria-label={label} className="max-h-56 overflow-y-auto overscroll-contain">
+          {choices.map(({ selector, detail }, optionIndex) => <button type="button" role="option" id={`${id}-${optionIndex}`} key={selector}
+            aria-selected={selector === base} title={selector} className={cn(pickerRowClass, "min-h-8", optionIndex === index && "bg-muted")}
+            onMouseMove={() => setIndex(optionIndex)} onClick={() => choose(selector)}>
+            <span className="min-w-0 flex-1 truncate text-xs">{selector}</span>
+            {detail && <span className="text-[11px] text-muted-foreground">{detail}</span>}
+            {selector === base && <Check aria-hidden="true" className="size-3 shrink-0" />}
+          </button>)}
+          {!choices.length && <p className="p-2 text-xs text-muted-foreground">No matching models</p>}
+        </div>
+        <div className="flex flex-wrap justify-between gap-1 border-t pt-1">
+          {!wildcards && <Button type="button" variant="ghost" size="xs" onClick={() => choose(undefined)}>Inherit model</Button>}
+          <Button type="button" variant="ghost" size="xs" onClick={() => { setOpen(false); setCustom(true); }}>Custom selector…</Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+    {custom ? <Input aria-label={`${label} expression`} aria-invalid={invalid} value={value ?? ""}
+      onChange={(event) => onChange(event.target.value)} placeholder="provider/model or @role" className={cn(editorInputClass, "flex-1 basis-52")} />
+      : showEffort && (efforts.length > 0 || effort) && <select aria-label={`${label} thinking level`} className={selectClass}
+        disabled={!base?.trim() || base.includes(",")} value={effort ?? ""}
+        onChange={(event) => onChange(event.target.value ? `${base}:${event.target.value}` : base)}>
+        <option value="">Inherit thinking</option>
+        {effort && !efforts.includes(effort) && <option value={effort}>{effort} (stored)</option>}
+        {efforts.map((level) => <option key={level} value={level}>{level}</option>)}
+      </select>}
+  </div>;
+}
+
 function ChainSummary({ value, absent }: { value: unknown; absent: string }) {
   if (value === undefined) return <p>{absent}</p>;
   if (!isChain(value)) return <p>Unsupported chain value</p>;
@@ -124,6 +228,8 @@ function RoleEditor({ target, models, roleNames, ruleNames, primary, chains, bus
     return [...options].sort(([a, first], [b, second]) => Number(first.available === false) - Number(second.available === false) || a.localeCompare(b));
   }, [models, isRole, target.key]);
   const wildcards = useMemo(() => [...new Set(models.map((model) => `${model.provider}/*`))].sort(), [models]);
+  const aliases = roleNames.filter((role) => !isRole || role !== key).map((role) => `@${role}`);
+  const showEffort = !isRole || !kindRoles.includes(key);
   const existing = isRole ? roleNames : ruleNames;
   const nameIssue = target.key !== undefined || !key ? undefined : existing.includes(key)
     ? "This name already exists. Edit its existing entry."
@@ -162,7 +268,7 @@ function RoleEditor({ target, models, roleNames, ruleNames, primary, chains, bus
   }
 
   return <form ref={formRef} aria-labelledby={`${id}-title`} className="flex min-h-0 flex-1 flex-col" onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => {
-    if (event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented) {
+    if (event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented && event.currentTarget.contains(event.target as Node)) {
       event.preventDefault();
       event.stopPropagation();
       if (!busy) onClose();
@@ -172,7 +278,7 @@ function RoleEditor({ target, models, roleNames, ruleNames, primary, chains, bus
         <h2 id={`${id}-title`} className="min-w-0 truncate text-sm font-medium" title={editorTitle}>{editorTitle}</h2>
         <span className="shrink-0 text-xs text-muted-foreground">Global</span>
       </header>
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain" aria-label="Role editor fields">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" aria-label="Role editor fields">
         <div className="p-3">
           <fieldset disabled={busy || stale} className="min-w-0 space-y-3 text-xs">
             {target.key === undefined && <div className="space-y-1">
@@ -181,14 +287,9 @@ function RoleEditor({ target, models, roleNames, ruleNames, primary, chains, bus
               {nameIssue && <p id={`${id}-name-issue`} className="text-xs text-destructive">{nameIssue}</p>}
             </div>}
             {isRole && (canEditPrimary ? <div className="space-y-1.5">
-              <label htmlFor={`${id}-primary-mode`} className="block font-medium">Primary model</label>
-              <div className="flex flex-wrap items-center gap-2">
-                <select id={`${id}-primary-mode`} className={selectClass} value={selector === undefined ? "inherit" : "set"} onChange={(event) => setSelector(event.target.value === "inherit" ? undefined : typeof oldPrimary === "string" ? oldPrimary : "")}>
-                  <option value="inherit">Inherit (no global entry)</option>
-                  <option value="set">Set selector</option>
-                </select>
-                {selector !== undefined && <Input aria-label="Primary model selector" aria-describedby={`${id}-selector-help`} aria-invalid={invalidPrimary} list={`${id}-models`} value={selector} onChange={(event) => setSelector(event.target.value)} placeholder="provider/model or @role" className={cn(editorInputClass, "flex-1 basis-52")} />}
-              </div>
+              <p className="font-medium">Primary model</p>
+              <ModelSelector label="Primary model" value={selector} models={modelOptions} aliases={aliases}
+                showEffort={showEffort} invalid={invalidPrimary} onChange={setSelector} />
             </div> : <p className="text-xs text-muted-foreground">This native global primary value is unavailable or is not a selector string.</p>)}
             {canEditChain ? <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -203,29 +304,18 @@ function RoleEditor({ target, models, roleNames, ruleNames, primary, chains, bus
                   <option value="ordered">Use an ordered list</option>
                 </select>
               </div>
-              {!!choices?.length && <ol className="divide-y rounded-md border">{choices.map((choice, index) => {
-                const effort = choice.value.match(effortSuffix)?.[1];
-                const showEffort = !isRole || !kindRoles.includes(key);
-                const base = showEffort ? choice.value.replace(effortSuffix, "") : choice.value;
-                const update = (value: string) => setChoices(choices.map((entry) => entry.id === choice.id ? { ...entry, value } : entry));
-                return <li key={choice.id} className="flex flex-wrap items-center gap-1.5 px-2 py-1.5">
-                  <Input aria-label={`Fallback ${index + 1} selector`} aria-describedby={`${id}-selector-help`} aria-invalid={invalidChain && !base.trim()} list={`${id}-fallback-options`} value={base}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      update(showEffort && effort && value.trim() && !effortSuffix.test(value) ? `${value}:${effort}` : value);
-                    }} placeholder={`${index + 1}. provider/model`} className={cn(editorInputClass, "flex-1 basis-40")} />
-                  {showEffort && <select aria-label={`Fallback ${index + 1} thinking level`} className={selectClass} disabled={!base.trim()} value={effort ?? ""}
-                    onChange={(event) => update(event.target.value ? `${base}:${event.target.value}` : base)}>
-                    <option value="">Inherit thinking</option>
-                    {fallbackEfforts.map((level) => <option key={level} value={level}>{level}</option>)}
-                  </select>}
+              {!!choices?.length && <ol className="divide-y rounded-md border">{choices.map((choice, index) =>
+                <li key={choice.id} className="flex flex-wrap items-center gap-1.5 px-2 py-1.5">
+                  <ModelSelector label={`Fallback ${index + 1}`} value={choice.value} models={modelOptions} aliases={aliases}
+                    wildcards={wildcards} showEffort={showEffort} invalid={invalidChain && !choice.value.trim()}
+                    onChange={(value) => setChoices(choices.map((entry) => entry.id === choice.id ? { ...entry, value: value ?? "" } : entry))} />
                   <div className="ml-auto flex shrink-0 gap-0.5">
                     <Button type="button" variant="ghost" size="icon-sm" aria-label={`Move fallback ${index + 1} up`} disabled={index === 0} onClick={() => moveChoice(index, -1)}><ArrowUp aria-hidden="true" /></Button>
                     <Button type="button" variant="ghost" size="icon-sm" aria-label={`Move fallback ${index + 1} down`} disabled={index === choices.length - 1} onClick={() => moveChoice(index, 1)}><ArrowDown aria-hidden="true" /></Button>
                     <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove fallback ${index + 1}`} onClick={() => setChoices(choices.filter((entry) => entry.id !== choice.id))}><X aria-hidden="true" /></Button>
                   </div>
-                </li>;
-              })}</ol>}
+                </li>
+              )}</ol>}
               {chainMode === "ordered" && <Button type="button" size="sm" variant="outline" onClick={appendChoice}><Plus aria-hidden="true" /> Add fallback</Button>}
             </div> : <p className="text-xs text-muted-foreground">This native global fallback value is unavailable or is not a list of selector strings.</p>}
             {invalidPrimary && <p className="text-xs text-destructive">Enter a primary selector or choose Inherit.</p>}
@@ -237,8 +327,6 @@ function RoleEditor({ target, models, roleNames, ruleNames, primary, chains, bus
           </fieldset>
         </div>
       </div>
-        {canEditPrimary && selector !== undefined && <datalist id={`${id}-models`}>{modelOptions.map(([value, model]) => <option key={value} value={value} label={model.available === false ? `${model.name ?? value} (not available here)` : model.name} />)}</datalist>}
-        {!!choices?.length && <datalist id={`${id}-fallback-options`}>{modelOptions.map(([value, model]) => <option key={value} value={value} label={model.available === false ? `${model.name ?? value} (not available here)` : model.name} />)}{wildcards.map((value) => <option key={value} value={value} label="Same model ID on this provider" />)}</datalist>}
         {target.key === undefined && !isRole && <datalist id={`${id}-rule-options`}>{modelOptions.map(([value]) => <option key={value} value={value} />)}{wildcards.map((value) => <option key={value} value={value} />)}</datalist>}
       <footer className="flex shrink-0 items-center justify-end gap-2 border-t px-3 py-2">
         <Button type="button" variant="ghost" size="sm" className="text-xs" onClick={() => onClose()} disabled={busy}>Cancel</Button>
@@ -330,7 +418,7 @@ export function ModelRolesPanel({ entries, models, roles, busy, stale, onReload,
         <h2 id={title} ref={listHeading} tabIndex={-1} className="text-xs font-medium">Roles & fallbacks</h2>
         <Button type="button" variant="ghost" size="icon-sm" aria-label="Reload settings" title="Reload settings" disabled={busy || Boolean(editing)} onClick={onReload}><RefreshCw aria-hidden="true" className="size-3.5" /></Button>
       </header>
-      <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-2 py-2">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-2 py-2">
         <section aria-label="Model roles">
           <div className="flex items-center justify-between gap-2 px-2">
             <h3 className="text-[11px] font-medium text-muted-foreground">Roles</h3>
@@ -354,7 +442,7 @@ export function ModelRolesPanel({ entries, models, roles, busy, stale, onReload,
           <h2 ref={detailHeading} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-medium" title={key}>{key}</h2>
           <Button type="button" variant="outline" size="sm" className="shrink-0 text-xs" disabled={!canEdit || (roleSelected ? !globalPrimary && !globalChains : !globalChains)} onClick={() => openEditor({ kind: roleSelected ? "role" : "rule", key })}><Pencil aria-hidden="true" /> Edit globally</Button>
         </header>
-        <div key={`${selected.kind}:${key}`} className="scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain" aria-label="Role details">
+        <div key={`${selected.kind}:${key}`} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" aria-label="Role details">
           <div className="max-w-4xl space-y-3 p-3 text-xs">
             <p className="text-muted-foreground">Values resolved for this workspace. Project and environment settings can override global edits.</p>
             <dl className="grid gap-3 rounded-md border bg-card px-3 py-2.5 sm:grid-cols-2">

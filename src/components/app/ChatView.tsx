@@ -59,7 +59,7 @@ export function ChatView() {
 
   return (
     <div className="relative min-h-0 flex-1">
-      <div ref={scrollRef} onScroll={onScroll} className="scroll-thin h-full overflow-y-auto [scrollbar-gutter:stable_both-edges]">
+      <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto [scrollbar-gutter:stable_both-edges]">
         <div ref={contentRef} className="conversation-lane pt-3 pb-2">
           <ChatTranscript viewport={scrollRef} onPrepend={updateFollowing} />
         </div>

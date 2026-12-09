@@ -14,7 +14,7 @@ export function AgentRequestCard() {
   if (!dialog) return null;
   return (
     <section aria-label="Agent request" className="mb-3 flex max-h-[45vh] min-h-0 flex-col overflow-hidden rounded-2xl border border-ring/30 bg-card shadow-sm">
-      <div className="scroll-thin min-h-0 overflow-y-auto p-4">
+      <div className="min-h-0 overflow-y-auto p-4">
         <RequestBody key={dialog.id} dialog={dialog} />
       </div>
     </section>

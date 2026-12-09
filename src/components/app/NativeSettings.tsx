@@ -36,7 +36,7 @@ interface CatalogState {
 
 const pageSize = 24;
 const booleanChoices = ["true", "false"];
-const textareaClass = "scroll-thin w-full min-w-0 resize-y rounded-md border border-input bg-background px-2.5 py-2 font-mono text-xs outline-none focus-visible:border-ring focus-visible:outline-hidden disabled:opacity-50";
+const textareaClass = "w-full min-w-0 resize-y rounded-md border border-input bg-background px-2.5 py-2 font-mono text-xs outline-none focus-visible:border-ring focus-visible:outline-hidden disabled:opacity-50";
 
 export const NativeSettings = memo(function NativeSettings({ active }: { active: boolean }) {
   const cwd = useAppStore((state) => state.cwd);
@@ -330,7 +330,7 @@ const NativeSettingRow = memo(function NativeSettingRow({
             <p role="status" className="flex items-center gap-1.5">
               <LoaderCircle aria-hidden="true" className="size-3 animate-spin motion-reduce:animate-none" /> Refreshing…
             </p>
-          ) : <pre className="scroll-thin max-h-24 overflow-auto font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{effective}</pre>}
+          ) : <pre className="max-h-24 overflow-auto font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{effective}</pre>}
         </div>
 
         <p className="text-[11px] text-muted-foreground">

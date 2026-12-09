@@ -103,7 +103,7 @@ function DiffBlock({ diff }: { diff: string }) {
   const limit = 2000;
   const shown = lines.length > limit ? lines.slice(0, limit) : lines;
   return (
-    <pre className="scroll-thin max-h-80 overflow-auto rounded-md border bg-zinc-950/70 p-2.5 font-mono text-[11px] leading-relaxed text-zinc-300">
+    <pre className="tool-diff max-h-80 overflow-auto rounded-md border bg-zinc-950/70 p-2.5 font-mono text-[11px] leading-relaxed text-zinc-300">
       {shown.map((line, index) => {
         const add = line.startsWith("+");
         const remove = line.startsWith("-");
@@ -189,7 +189,7 @@ export const ToolCard = memo(function ToolCard({
 
       {!expanded && preview && (
         <div className="border-t bg-background/60 px-3 py-2">
-          <pre className="scroll-thin max-h-24 overflow-hidden whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-muted-foreground">
+          <pre className="max-h-24 overflow-hidden whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-muted-foreground">
             {preview}
           </pre>
         </div>
@@ -208,7 +208,7 @@ export const ToolCard = memo(function ToolCard({
             <DiffBlock diff={diff} />
           ) : displayOutput ? (
             <div className="space-y-1">
-              <pre className="scroll-thin max-h-96 overflow-auto rounded-md border border-border/60 bg-muted/30 p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words">
+              <pre className="max-h-96 overflow-auto rounded-md border border-border/60 bg-muted/30 p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words">
                 {displayOutput}
               </pre>
               <button
@@ -236,7 +236,7 @@ export const ToolCard = memo(function ToolCard({
                 {showDetails ? "Hide details" : "Details"}
               </button>
               {showDetails && (
-                <pre className="scroll-thin mt-1 max-h-64 overflow-auto rounded-md border bg-muted/20 p-2 font-mono text-[10px] text-muted-foreground whitespace-pre-wrap break-words">
+                <pre className="mt-1 max-h-64 overflow-auto rounded-md border bg-muted/20 p-2 font-mono text-[10px] text-muted-foreground whitespace-pre-wrap break-words">
                   {detailsPreview ?? "No details"}
                 </pre>
               )}

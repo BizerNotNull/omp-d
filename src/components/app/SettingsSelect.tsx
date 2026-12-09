@@ -20,7 +20,7 @@ export function SettingsSelect<Value extends string>({ value, label, disabled, o
         className={cn("w-40 max-w-full min-w-0 gap-2 bg-background text-xs data-popup-open:bg-muted [&>svg]:size-3.5 [&>svg]:shrink-0", className)}>
         <SelectValue className="min-w-0"><span className="min-w-0 truncate">{label}</span></SelectValue>
       </SelectTrigger>
-      <SelectContent align="start" alignItemWithTrigger={false} className="scroll-thin p-1 motion-reduce:animate-none">
+      <SelectContent align="start" alignItemWithTrigger={false} className="p-1 motion-reduce:animate-none">
         {children}
       </SelectContent>
     </Select>

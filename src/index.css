@@ -7,6 +7,10 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
+  color-scheme: light;
+  --scrollbar-thumb: color-mix(in oklab, var(--foreground) 48%, transparent);
+  --scrollbar-thumb-hover: color-mix(in oklab, var(--foreground) 62%, transparent);
+  --scrollbar-thumb-active: color-mix(in oklab, var(--foreground) 76%, transparent);
   --radius: 0.625rem;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
@@ -106,6 +110,7 @@ body,
 }
 
 .dark {
+  color-scheme: dark;
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
@@ -161,20 +166,41 @@ body,
 
 /* --------------------------------------------------------------- app chrome */
 
-.scroll-thin {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in oklab, var(--muted-foreground) 35%, transparent) transparent;
+@media (forced-colors: none) {
+  :root,
+  :root :where(*) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
 }
-.scroll-thin::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-.scroll-thin::-webkit-scrollbar-thumb {
+
+[data-slot="scroll-area-thumb"],
+:root .xterm .xterm-scrollable-element > .scrollbar > .slider {
   border-radius: 999px;
-  background: color-mix(in oklab, var(--muted-foreground) 30%, transparent);
+  background: var(--scrollbar-thumb);
 }
-.scroll-thin::-webkit-scrollbar-track {
-  background: transparent;
+
+[data-slot="scroll-area-thumb"]:hover,
+:root .xterm .xterm-scrollable-element > .scrollbar > .slider:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+[data-slot="scroll-area-thumb"]:active,
+:root .xterm .xterm-scrollable-element > .scrollbar > .slider.active {
+  background: var(--scrollbar-thumb-active);
+}
+
+@media (forced-colors: active) {
+  :root {
+    --scrollbar-thumb: CanvasText;
+    --scrollbar-thumb-hover: Highlight;
+    --scrollbar-thumb-active: Highlight;
+  }
+
+  [data-slot="scroll-area-thumb"],
+  .xterm .xterm-scrollable-element > .scrollbar > .slider {
+    forced-color-adjust: none;
+  }
 }
 
 .status-dot {
@@ -341,6 +367,12 @@ body,
   border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
   border-radius: 4px;
   padding: 0.08em 0.32em;
+}
+
+.chat-markdown pre,
+.tool-diff {
+  color-scheme: dark;
+  --scrollbar-thumb: color-mix(in oklab, #e6edf3 60%, transparent);
 }
 .chat-markdown pre {
   background: #0d1117;

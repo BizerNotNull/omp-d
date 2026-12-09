@@ -34,7 +34,7 @@ export function InspectorDetail({ selection, data, onSelect, onClose, gitDisable
   const mainOutput = data.runs.length === 0 ? data.activity : undefined;
   return <section aria-label={title} className="flex min-h-0 flex-1 flex-col overflow-hidden">
     <header className="flex min-h-11 shrink-0 items-center gap-3 border-b px-4"><button type="button" onClick={onClose} className="flex shrink-0 items-center gap-1.5 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"><ArrowLeft className="size-3.5" />Back to conversation</button><h2 className="truncate text-xs font-medium" title={title}>{title}</h2></header>
-    <div className="scroll-thin min-h-0 flex-1 overflow-auto p-5">
+    <div className="min-h-0 flex-1 overflow-auto p-5">
       {selection.kind === "tasks" && <div className="mx-auto max-w-3xl space-y-6">
         {data.session?.goal && <div><p className="mb-1 text-xs text-muted-foreground">Goal · {data.session.goal.goal.status}</p><h3 className="text-base">{data.session.goal.goal.objective}</h3></div>}
         {data.session?.todoPhases.map((phase) => <section key={phase.name}><h3 className="mb-2 text-xs font-medium text-muted-foreground">{phase.name}</h3><ul className="divide-y">{phase.tasks.map((task, index) => <li key={index} className="flex items-start gap-3 py-3 text-sm"><InspectorStatus status={task.status} /><span className={cn("min-w-0 flex-1 break-words", task.status === "completed" && "text-muted-foreground line-through")}>{task.content}</span><span className="text-xs text-muted-foreground">{task.status.replace(/_/g, " ")}</span></li>)}</ul></section>)}
@@ -50,7 +50,7 @@ export function InspectorDetail({ selection, data, onSelect, onClose, gitDisable
         <p className="flex items-center gap-2 text-sm"><InspectorStatus status={agent?.snapshot ? "snapshot" : agent?.status ?? data.mainState} />{agent?.activity ?? data.activity}</p>
         {agent?.snapshot && <p className="text-xs text-muted-foreground">Last recorded task snapshot. Live status is unavailable for this agent.</p>}
         {mainOutput && <p className="text-sm text-muted-foreground">{mainOutput}</p>}
-        {agent?.output && <pre className="scroll-thin overflow-auto whitespace-pre-wrap break-words font-mono text-xs">{stripAnsi(agent.output)}</pre>}
+        {agent?.output && <pre className="overflow-auto whitespace-pre-wrap break-words font-mono text-xs">{stripAnsi(agent.output)}</pre>}
         {(agent ? agent.runs : selection.id === "main" ? data.runs : []).map((run) => <ToolCard key={run.toolCallId} run={run} />)}
         {selection.id === "main" && <>
           {data.messages?.filter((message) => message.role === "assistant" && contentText(message.content)).map((message, index) => <pre key={index} className="whitespace-pre-wrap break-words text-sm leading-6">{contentText(message.content)}</pre>)}

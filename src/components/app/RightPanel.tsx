@@ -51,7 +51,7 @@ export function RightPanel({ data, planUsage, onInspect, onClose, gitDisabled, a
         {hasExecution && <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground"><InspectorStatus status={state} />{label}</span>}
         <button type="button" aria-label="Close Inspector" onClick={onClose} className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"><X className="size-3.5" /></button>
       </header>
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3">
         {sessionLoading && <p role="status" className="flex items-center gap-2 px-1 py-4 text-[11px] text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />Loading session activity…</p>}
         {hasExecution && <section aria-label="Execution" className="border-b py-4">
           <h3 className="mb-2 px-1 text-[11px] font-medium text-muted-foreground">Execution</h3>

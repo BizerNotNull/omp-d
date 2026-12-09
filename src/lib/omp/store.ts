@@ -32,9 +32,10 @@ import type {
   TodoPhase,
   UserMessage,
 } from "./types";
-import { firstLine, imageBlocks, modelLabel, stripPrivateUse } from "./format";
+import { firstLine, imageBlocks, stripPrivateUse } from "./format";
 import { formatPathReferences } from "./file-reference";
 import { parseLocalExecution, pythonShellCommand, type LocalExecution } from "./local-execution";
+import type { RetryProgress } from "./transcript";
 
 const LAST_CWD_KEY = "ompd:lastCwd";
 const LAST_SESSION_KEY = "ompd:lastSession";
@@ -47,10 +48,16 @@ const TUI_ONLY_COMMANDS = [
   "status", "subagents", "tan", "tree", "vibe",
 ];
 
+interface ModelDefaults {
+  model?: Pick<Model, "provider" | "id">;
+  thinking?: string;
+}
+
 export interface Preferences {
   binary: string;
   extraArgs: string;
   model: string;
+  modelDefaults?: ModelDefaults;
   theme: "dark" | "light";
 }
 
@@ -62,11 +69,17 @@ export function loadPreferences(): Preferences {
     if (!raw) return DEFAULT_PREFS;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return DEFAULT_PREFS;
+    const defaults = (parsed as Preferences).modelDefaults;
+    const model = defaults?.model;
+    const thinking = typeof defaults?.thinking === "string" ? defaults.thinking : undefined;
     return {
       binary: typeof (parsed as Preferences).binary === "string" ? (parsed as Preferences).binary : DEFAULT_PREFS.binary,
       extraArgs:
         typeof (parsed as Preferences).extraArgs === "string" ? (parsed as Preferences).extraArgs : DEFAULT_PREFS.extraArgs,
       model: typeof (parsed as Preferences).model === "string" ? (parsed as Preferences).model : DEFAULT_PREFS.model,
+      modelDefaults: (typeof model?.provider === "string" && typeof model.id === "string") || thinking
+        ? { model: typeof model?.provider === "string" && typeof model.id === "string" ? model : undefined, thinking }
+        : undefined,
       theme: (parsed as Preferences).theme === "dark" ? "dark" : DEFAULT_PREFS.theme,
     };
   } catch {
@@ -159,6 +172,7 @@ interface AppState {
   pending: PendingMessage[];
   promptEcho?: { id: string; message: UserMessage };
   toolRuns: Record<string, ToolRun>;
+  retryProgress: Record<number, RetryProgress>;
   subagents: Record<string, SubagentSnapshot>;
   subagentsAvailable?: boolean;
   subagentMessages: Record<string, AgentMessage[]>;
@@ -276,6 +290,8 @@ let refreshAgain = false;
 let refreshRequest = 0;
 let gitRefreshKey: string | undefined;
 let conversationRevision = 0;
+let lastErrorTimestamp: number | undefined;
+let latestRetryProgress: RetryProgress | undefined;
 let promptSequence = 0;
 let treeRequest = 0;
 let treeWarningGeneration: number | undefined;
@@ -288,6 +304,53 @@ const subagentMessageRequests = new Map<string, number>();
 let pythonInterpreter: string | undefined;
 let btwRevision = 0;
 let commitAdmission: RpcCommand | undefined;
+// Apply each global selection once per runtime, without undoing later role or
+// slash-command overrides on every refresh.
+let attemptedDefaults: ModelDefaults | undefined;
+let applyingDefaults: Promise<boolean> | undefined;
+
+function syncModelDefaults(): Promise<boolean> | undefined {
+  if (applyingDefaults) return applyingDefaults;
+  const state = runtime.getState();
+  const defaults = state.preferences.modelDefaults;
+  if (!defaults || defaults === attemptedDefaults || state.status !== "ready" || state.hydrating
+    || state.busy || state.submitting || state.branching || state.localExecution || state.btwStarting || state.btwRunningId
+    || state.session?.isStreaming || state.session?.isCompacting || state.session?.hasPendingAsyncWork
+    || state.session?.queuedMessageCount || state.queue.steering.length || state.queue.followUp.length
+    || state.statusMarks["ompd:plan"] || state.statusMarks["ompd:plan-applying"]) return;
+  attemptedDefaults = defaults;
+  const generation = omp.generation;
+  const revision = conversationRevision;
+  const current = () => generation === omp.generation && revision === conversationRevision
+    && runtime.getState().status === "ready";
+  applyingDefaults = (async () => {
+    const { model, thinking } = defaults;
+    const modelChanged = model && (model.provider !== state.session?.model?.provider || model.id !== state.session?.model?.id);
+    const thinkingChanged = thinking !== undefined && (modelChanged || thinking !== state.session?.thinkingLevel);
+    if (!modelChanged && !thinkingChanged) return true;
+    try {
+      if (modelChanged) await omp.send({ type: "set_model", provider: model.provider, modelId: model.id });
+      if (!current()) return false;
+      const response = await omp.send<{ levels: string[] }>({ type: "get_available_thinking_levels" });
+      if (!current()) return false;
+      const levels = response.data?.levels ?? [];
+      runtime.setState({ thinkingLevels: levels });
+      if (thinkingChanged && levels.includes(thinking)) {
+        await omp.send({ type: "set_thinking_level", level: thinking });
+      }
+      return current();
+    } catch (error) {
+      if (current()) pushToast(runtime.setState, "error", `Could not apply global model preferences: ${describeError(error)}`);
+      return false;
+    } finally {
+      if (current()) await runtime.getState().refreshState();
+    }
+  })().finally(() => {
+    applyingDefaults = undefined;
+    void syncModelDefaults();
+  });
+  return applyingDefaults;
+}
 
 function resetBtw() {
   ++btwRevision;
@@ -367,6 +430,7 @@ const runtime = create<AppState>()((set, get) => ({
   messageKeys: new Set<string>(),
   pending: [],
   toolRuns: {},
+  retryProgress: {},
   subagents: {},
   subagentMessages: {},
   queue: { steering: [], followUp: [] },
@@ -435,6 +499,7 @@ const runtime = create<AppState>()((set, get) => ({
       set((state) => ({ diagnostics: [...state.diagnostics.slice(-199), `startup_${phase}: ${duration.toFixed(1)} ms`] }));
     };
     ++conversationRevision;
+    attemptedDefaults = undefined;
     pythonInterpreter = undefined;
     subagentRefresh = undefined;
     subagentSubscriptionGeneration = undefined;
@@ -443,6 +508,8 @@ const runtime = create<AppState>()((set, get) => ({
     if (entry && initialSessionPath) entry.path = initialSessionPath;
     const preferences = { ...get().preferences, ...prefs };
     const cachedCatalog = catalogSnapshot(catalogCacheKey(cwd, preferences));
+    lastErrorTimestamp = undefined;
+    latestRetryProgress = undefined;
     set({
       status: "starting",
       hydrating: true,
@@ -457,6 +524,7 @@ const runtime = create<AppState>()((set, get) => ({
       localExecution: undefined,
       ...resetBtw(),
       toolRuns: {},
+      retryProgress: {},
       subagents: {},
       subagentMessages: {},
       subagentsAvailable: undefined,
@@ -509,6 +577,8 @@ const runtime = create<AppState>()((set, get) => ({
       await get().refreshAll();
       if (ticket !== connectTicket) return;
       set({ hydrating: false });
+      await syncModelDefaults();
+      if (ticket !== connectTicket) return;
       recordPhase("hydrate", hydrateStarted);
       recordPhase("total", started);
       const navigation = useSessionNavigation.getState();
@@ -811,6 +881,7 @@ const runtime = create<AppState>()((set, get) => ({
   closeBtw: () => set({ btwView: undefined }),
 
   askBtw: async (question, recordId) => {
+    while (applyingDefaults) await applyingDefaults;
     const state = get();
     question = question.trim();
     if (!question || state.status !== "ready" || state.hydrating || state.branching) return false;
@@ -843,6 +914,7 @@ const runtime = create<AppState>()((set, get) => ({
   },
 
   prompt: async (behavior, commandOverride) => {
+    while (applyingDefaults) await applyingDefaults;
     const state = get();
     const { status, hydrating, branching, submitting, droppedImagesPending, busy, session } = state;
     if (status !== "ready" || hydrating || branching || submitting || state.localExecution
@@ -1123,36 +1195,19 @@ const runtime = create<AppState>()((set, get) => ({
   },
 
   setModel: async (provider, id) => {
-    const generation = omp.generation;
-    const revision = conversationRevision;
-    try {
-      const res = await omp.send<Model>({ type: "set_model", provider, modelId: id });
-      if (generation !== omp.generation || revision !== conversationRevision) return false;
-      set({ thinkingLevels: [] });
-      await Promise.all([
-        get().refreshState(),
-        omp.send<{ levels: string[] }>({ type: "get_available_thinking_levels" }).then((response) => {
-          if (generation === omp.generation && revision === conversationRevision && response.data) {
-            set({ thinkingLevels: response.data.levels });
-          }
-        }, () => {}),
-      ]);
-      if (generation !== omp.generation || revision !== conversationRevision) return false;
-      pushToast(set, "success", `Model set to ${modelLabel(res.data)}.`);
-      return true;
-    } catch (error) {
-      pushToast(set, "error", describeError(error));
-      return false;
-    }
+    const state = get();
+    const previous = state.preferences.modelDefaults;
+    const model = previous?.model;
+    if (model?.provider === provider && model.id === id && state.session?.model?.provider === provider && state.session.model.id === id) return true;
+    state.updatePreferences({ modelDefaults: { ...previous, model: { provider, id } } });
+    return await syncModelDefaults() ?? true;
   },
 
   setThinkingLevel: async (level) => {
-    try {
-      await omp.send({ type: "set_thinking_level", level });
-      await get().refreshState();
-    } catch (error) {
-      pushToast(set, "error", describeError(error));
-    }
+    const state = get();
+    if (!state.thinkingLevels.includes(level)) return;
+    state.updatePreferences({ modelDefaults: { ...state.preferences.modelDefaults, thinking: level } });
+    await syncModelDefaults();
   },
 
   answerDialog: async (dialogId, response) => {
@@ -1282,18 +1337,26 @@ const runtime = create<AppState>()((set, get) => ({
         const message = frame.message as AgentMessage | undefined;
         if (!message) return;
         runtimeModifiedTimes.set(id, Date.now());
+        const errorTimestamp = message.role === "assistant" && message.errorMessage ? message.timestamp : undefined;
+        if (typeof errorTimestamp === "number") lastErrorTimestamp = errorTimestamp;
+        const retry = latestRetryProgress;
         set((state) => {
           const pending = state.pending.filter((entry) => entry.messageId !== messageId);
           const key = messageKey(message);
-          if (state.messageKeys.has(key)) return { pending };
+          const retryProgress = retry && typeof errorTimestamp === "number"
+            ? { ...state.retryProgress, [errorTimestamp]: retry }
+            : state.retryProgress;
+          if (state.messageKeys.has(key)) return { pending, retryProgress };
           const messageKeys = new Set(state.messageKeys);
           messageKeys.add(key);
-          return { pending, messages: [...state.messages, message], messageKeys,
+          return { pending, messages: [...state.messages, message], messageKeys, retryProgress,
             promptEcho: state.promptEcho && isDirectUserMessage(message) ? undefined : state.promptEcho };
         });
         return;
       }
       case "agent_start":
+        lastErrorTimestamp = undefined;
+        latestRetryProgress = undefined;
         set({ busy: true });
         return;
       case "agent_end": {
@@ -1407,10 +1470,22 @@ const runtime = create<AppState>()((set, get) => ({
         void get().refreshAll();
         return;
       }
-      case "auto_retry_start":
+      case "auto_retry_start": {
+        const attempt = typeof frame.attempt === "number" ? frame.attempt : undefined;
+        const maxAttempts = typeof frame.maxAttempts === "number" ? frame.maxAttempts : undefined;
+        if (attempt !== undefined && maxAttempts !== undefined && attempt > 0 && maxAttempts > 0) {
+          latestRetryProgress = { attempt, maxAttempts };
+          if (lastErrorTimestamp !== undefined) {
+            const timestamp = lastErrorTimestamp;
+            const retryProgress = latestRetryProgress;
+            set((state) => ({ retryProgress: { ...state.retryProgress, [timestamp]: retryProgress } }));
+          }
+        }
         pushNotice(set, "progress", `Retrying request (attempt ${frame.attempt ?? "?"} of ${frame.maxAttempts ?? "?"})…`);
         return;
+      }
       case "auto_retry_end":
+        latestRetryProgress = undefined;
         if (frame.success === false && typeof frame.finalError === "string") {
           pushToast(set, "error", frame.finalError);
         }
@@ -1516,6 +1591,7 @@ async function navigateConversation(
   entryId: string,
   draft?: { text: string; images: ImageContent[] },
 ): Promise<boolean> {
+  while (applyingDefaults) await applyingDefaults;
   const state = get();
   if (state.status !== "ready" || state.busy || state.branching || state.treeLoading || state.localExecution
     || state.session?.hasPendingAsyncWork || state.queue.steering.length || state.queue.followUp.length) return false;
@@ -1746,6 +1822,7 @@ function setTitle(title: string) {
 }
 
 omp.on((event) => runtime.getState().handleEvent(event));
+runtime.subscribe(() => { void syncModelDefaults(); });
 runtimeDisposers.set(runtime, async () => {
   ++connectTicket;
   catalogSubscription?.();
@@ -1769,7 +1846,7 @@ let failedSpareKey: string | undefined;
 
 function startupKey(cwd: string, preferences: Preferences): string {
   return JSON.stringify([sessionPathKey(cwd), preferences.binary.trim() || "omp",
-    splitExtraArgs(preferences.extraArgs), preferences.model.trim()]);
+    splitExtraArgs(preferences.extraArgs), preferences.model.trim(), preferences.modelDefaults]);
 }
 
 function discardSpare() {

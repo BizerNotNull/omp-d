@@ -475,7 +475,7 @@ function ComposerModelControls({ onOpenModels }: { onOpenModels: () => void }) {
 
       <DropdownMenu>
         <DropdownMenuTrigger render={
-          <Button variant="ghost" size="sm" className={modelControlClass} aria-label={`Thinking level: ${level}`} title={`Thinking level: ${level}`} />
+          <Button variant="ghost" size="sm" className={modelControlClass} aria-label={`Global thinking level: ${level}`} title={`Global thinking level: ${level}`} />
         }>
           <Brain aria-hidden="true" className="size-3.5 @min-[22rem]:hidden" />
           <span className="capitalize @max-[22rem]:hidden">{level}</span>
@@ -483,7 +483,7 @@ function ComposerModelControls({ onOpenModels }: { onOpenModels: () => void }) {
         </DropdownMenuTrigger>
         <DropdownMenuContent side="top" align="end" className="w-44">
           <DropdownMenuGroup>
-            <DropdownMenuLabel>Thinking level</DropdownMenuLabel>
+            <DropdownMenuLabel>Global thinking level</DropdownMenuLabel>
             <DropdownMenuSeparator />
             {levels.length ? (
               <DropdownMenuRadioGroup value={level} onValueChange={(value) => void setThinkingLevel(value)}>

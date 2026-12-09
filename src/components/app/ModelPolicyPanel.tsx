@@ -19,7 +19,7 @@ const MODEL_RULES = "compaction.modelThresholds";
 const RULES_ENABLED = "compaction.modelThresholdsEnabled";
 const AUTO_COMPACTION = "compaction.enabled";
 const CHOICES = {
-  thinking: { key: "defaultThinkingLevel", label: "Default thinking level" },
+  thinking: { key: "defaultThinkingLevel", label: "omp default thinking level" },
   fallback: { key: "retry.modelFallback", label: "Retry with a fallback model" },
   trigger: { key: "retry.fallbackOn", label: "Fallback trigger" },
   revert: { key: "retry.fallbackRevertPolicy", label: "Return to the primary model" },
@@ -263,7 +263,7 @@ export function ModelPolicyPanel({ entries, busy, onSave, currentModel, currentA
   }
 
   return <div className="flex min-h-0 flex-1 flex-col">
-    <fieldset disabled={disabled} aria-busy={disabled} className="scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+    <fieldset disabled={disabled} aria-busy={disabled} className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
       <legend className="sr-only">Model policies</legend>
       <p className={`${helpClass} border-b px-3 py-2`}>Edits apply globally. Project and environment settings can override them. Restart the agent after saving to load the changes.</p>
       <div className="grid divide-y lg:grid-cols-[minmax(16rem,1fr)_minmax(0,2fr)] lg:divide-x lg:divide-y-0">

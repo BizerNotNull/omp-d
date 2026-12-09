@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { PromptText } from "./PromptText";
 import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
 import type { MessageBranch } from "@/lib/omp/branches";
+import { hasVisibleAssistantContent, indexRepeatedErrors, repeatedError, type ErrorRepetition } from "@/lib/omp/transcript";
 import { skillPromptText } from "@/lib/omp/skill-references";
 import type { AgentMessage, AssistantMessage, ThinkingContent, ToolCallContent, ToolResultMessage } from "@/lib/omp/types";
 import { pythonSourceFromShellCommand, type LocalExecution } from "@/lib/omp/local-execution";
@@ -72,12 +73,18 @@ function previousHistoryStart(messages: AgentMessage[], end: number, callIds: Se
   let remaining = HISTORY_PAGE_SIZE;
   while (start > 0 && remaining > 0) {
     const message = messages[--start];
-    if (isUserVisible(message) && !(isToolResult(message) && callIds.has(message.toolCallId))) --remaining;
+    if (isUserVisible(message) && !(isToolResult(message) && callIds.has(message.toolCallId))) {
+      --remaining;
+      const error = repeatedError(message);
+      if (error) {
+        while (start > 0 && repeatedError(messages[start - 1]) === error) --start;
+      }
+    }
   }
   return start;
 }
 
-function SessionTranscript({
+export function SessionTranscript({
   messages,
   pending,
   viewport,
@@ -90,6 +97,7 @@ function SessionTranscript({
 }) {
   const promptEcho = useAppStore((state) => state.promptEcho);
   const toolRuns = useAppStore((state) => state.toolRuns);
+  const retryProgress = useAppStore((state) => state.retryProgress);
   const messageBranches = useAppStore((state) => state.messageBranches);
   const busy = useAppStore((state) => state.busy);
   const localExecution = useAppStore((state) => state.localExecution);
@@ -150,8 +158,14 @@ function SessionTranscript({
   const waitingForMessage = busy
     && !pending.some((entry) => isAssistant(entry.message))
     && !Object.values(toolRuns).some((run) => run.status === "running");
+  const repeatedErrors = useMemo(() => indexRepeatedErrors([
+    ...messages.slice(start),
+    ...pending.map(({ message }) => message),
+  ], retryProgress), [messages, pending, start, retryProgress]);
 
   const renderMessage = useCallback((message: AgentMessage, index: number, streaming: boolean) => {
+    const repetition = repeatedErrors.get(message);
+    if (repetition && repetition.position > 1) return null;
     const branch = streaming ? undefined : messageBranches[index];
     const key = branch?.entryId ?? `${index}:${message.role}:${typeof message.timestamp === "number" ? message.timestamp : ""}`;
     if (message.role === "user" || message.role === "developer") {
@@ -162,7 +176,7 @@ function SessionTranscript({
     if (invocation) return <UserBubble key={key} message={message} text={invocation} disabled={controlsDisabled} />;
     if (isAssistant(message)) {
       return (
-        <AssistantBlock key={key} message={message} results={results} toolRuns={toolRuns} streaming={streaming} />
+        <AssistantBlock key={key} message={message} results={results} toolRuns={toolRuns} streaming={streaming} repetition={repetition} />
       );
     }
     if (isToolResult(message)) {
@@ -187,7 +201,7 @@ function SessionTranscript({
       />;
     }
     return <SystemNote key={key} message={message} />;
-  }, [messageBranches, controlsDisabled, results, callIds, toolRuns]);
+  }, [messageBranches, controlsDisabled, results, callIds, toolRuns, repeatedErrors]);
 
   const history = useMemo(() => {
     const rows = [];
@@ -360,19 +374,17 @@ function AssistantBlock({
   results,
   toolRuns,
   streaming,
+  repetition,
 }: {
   message: AssistantMessage;
   results: Map<string, ToolResultMessage>;
   toolRuns: Record<string, ToolRun>;
   streaming: boolean;
+  repetition?: ErrorRepetition;
 }) {
   const cwd = useAppStore((state) => state.cwd);
   const blocks = Array.isArray(message.content) ? message.content : [];
-  const hasVisible = blocks.some((block) => {
-    if (block.type === "text") return "text" in block && Boolean(block.text);
-    if (block.type === "thinking") return "thinking" in block && Boolean(block.thinking);
-    return block.type === "toolCall" || block.type === "image";
-  });
+  const hasVisible = hasVisibleAssistantContent(message);
   const hasText = blocks.some(
     (block) => block.type === "text" && "text" in block && typeof block.text === "string" && block.text.trim(),
   );
@@ -413,8 +425,16 @@ function AssistantBlock({
       })}
 
       {error && (
-        <div className="mt-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {error}
+        <div className="mt-2 flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          {repetition?.retry && (
+            <span
+              aria-label={`Retry attempt ${repetition.retry.attempt} of ${repetition.retry.maxAttempts}`}
+              className="shrink-0 tabular-nums opacity-70"
+            >
+              {repetition.retry.attempt}/{repetition.retry.maxAttempts}
+            </span>
+          )}
         </div>
       )}
 
@@ -519,8 +539,8 @@ function ExecutionCard({ kind, source, excludeFromContext, output, running, canc
           {running ? "Running…" : cancelled ? "Cancelled" : exitCode === undefined ? null : `Exit ${exitCode}`}
         </span>
       </div>
-      <pre className="scroll-thin max-h-32 overflow-auto p-2.5 font-mono text-[11px] break-words whitespace-pre-wrap">{source}</pre>
-      {output && <pre className="scroll-thin max-h-72 overflow-auto border-t p-2.5 font-mono text-[11px] break-words whitespace-pre-wrap">{stripAnsi(output)}</pre>}
+      <pre className="max-h-32 overflow-auto p-2.5 font-mono text-[11px] break-words whitespace-pre-wrap">{source}</pre>
+      {output && <pre className="max-h-72 overflow-auto border-t p-2.5 font-mono text-[11px] break-words whitespace-pre-wrap">{stripAnsi(output)}</pre>}
       {truncated && <div className="border-t px-3 py-1.5 text-[11px] text-muted-foreground">Output truncated</div>}
     </div>
   );

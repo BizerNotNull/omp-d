@@ -7,6 +7,7 @@ let generation = 0;
 let acknowledgePrompt: (() => void) | undefined;
 let finishImageDrop: ((images: ({ mimeType: string; data: string } | null)[]) => void) | undefined;
 const restoredPaths = new Map<number, string>();
+const modelSettings = new Map<number, { model: { provider: string; id: string }; thinkingLevel: string }>();
 const storage = new Map<string, string>([["ompd:lastCwd", "D:/project"]]);
 Object.assign(globalThis, {
   window: globalThis,
@@ -43,6 +44,7 @@ mock.module("@tauri-apps/api/core", () => ({
       const owner = ++generation;
       // Exercise ready-before-invoke resolution for simultaneous clients.
       frame(owner, { type: "ready", protocolVersion: 1 });
+      modelSettings.set(owner, { model: { provider: "test", id: "original" }, thinkingLevel: "low" });
       return { generation: owner, pid: owner, cwd: args.options.cwd, program: "omp", args: [] };
     }
     if (name === "stop_agent") { stopped.push(args.generation); return; }
@@ -67,11 +69,21 @@ mock.module("@tauri-apps/api/core", () => ({
         respond({ cancelled: false });
         return;
       case "get_state":
-        respond({ sessionId: `session-${owner}`, sessionFile: restoredPaths.get(owner) ?? `D:/sessions/${owner}.jsonl`, sessionName: `Session ${owner}`, isStreaming: owner === 1, messageCount: 1 });
+        respond({ sessionId: `session-${owner}`, sessionFile: restoredPaths.get(owner) ?? `D:/sessions/${owner}.jsonl`, sessionName: `Session ${owner}`, isStreaming: owner === 1, messageCount: 1, ...modelSettings.get(owner) });
         return;
       case "get_messages": respond({ messages: [{ role: "user", content: "Existing conversation", timestamp: 1 }] }); return;
       case "get_entries": respond({ entries: [], leafId: null }); return;
-      case "get_available_thinking_levels": respond({ levels: [] }); return;
+      case "get_available_thinking_levels":
+        respond({ levels: ["off", "low", "high"] });
+        return;
+      case "set_model":
+        modelSettings.get(owner)!.model = { provider: String(command.provider), id: String(command.modelId) };
+        respond(modelSettings.get(owner)!.model);
+        return;
+      case "set_thinking_level":
+        modelSettings.get(owner)!.thinkingLevel = String(command.level);
+        respond();
+        return;
       case "get_available_commands":
         respond({ commands: restoredPaths.get(owner)?.endsWith("/commit.jsonl")
           ? [{ name: "commit", description: "Commit this agent's changes", source: "builtin" }] : [] });
@@ -239,5 +251,49 @@ test("an unavailable /commit stays in the draft instead of becoming a model prom
     expect(get().notifications.at(-1)?.message).toContain("unavailable");
   } finally {
     await origin.disconnect();
+  }
+});
+
+test("global selections reach idle, settling, new, and restored runtimes without restarting them", async () => {
+  const get = useAppStore.getState;
+  await get().switchSession("D:/sessions/defaults-first.jsonl", "D:/project");
+  const first = get();
+  const firstOwner = first.startInfo!.generation;
+  frame(firstOwner, { type: "agent_start" });
+  await first.newSession();
+  const second = get();
+  try {
+    expect(await second.setModel("test", "chosen")).toBe(true);
+    await second.setThinkingLevel("high");
+    const expected = { model: { provider: "test", id: "chosen" }, thinkingLevel: "high" };
+    expect(get().session).toMatchObject(expected);
+    expect(modelSettings.get(firstOwner)).toEqual({ model: { provider: "test", id: "original" }, thinkingLevel: "low" });
+    expect(stopped).not.toContain(firstOwner);
+
+    get().selectRuntime(first.activeRuntimeId);
+    const { promise: updated, resolve } = Promise.withResolvers<void>();
+    const unsubscribe = useAppStore.subscribe(({ session }) => {
+      if (session?.model?.id === "chosen" && session.thinkingLevel === "high") {
+        unsubscribe();
+        resolve();
+      }
+    });
+    frame(firstOwner, { type: "session_settled" });
+    await updated;
+    expect(get().session).toMatchObject(expected);
+    expect(get().startInfo?.generation).toBe(firstOwner);
+
+    await get().newSession();
+    expect(get().session).toMatchObject(expected);
+    await get().disconnect();
+    await get().switchSession("D:/sessions/defaults-restored.jsonl", "D:/project");
+    expect(get().session).toMatchObject(expected);
+    await get().restart();
+    expect(get().session).toMatchObject(expected);
+    expect(JSON.parse(storage.get("ompd:prefs")!).modelDefaults).toEqual({ model: expected.model, thinking: "high" });
+  } finally {
+    await get().disconnect();
+    await first.disconnect();
+    await second.disconnect();
   }
 });

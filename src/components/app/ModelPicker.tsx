@@ -15,6 +15,7 @@ import { pickerDetailClass, pickerRowClass } from "./picker-styles";
 const ROW_HEIGHT = 48;
 const OVERSCAN = 5;
 const modelKey = (model: Model) => `${model.provider}/${model.id}`;
+const selectable = (model: Model) => model.available !== false;
 const fieldClass = "h-9 min-w-0 rounded-md border border-input bg-background px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50";
 const catalogSelectClass = cn(fieldClass, "h-8 w-full px-2 text-xs");
 const views = [["models", "Catalog"], ["roles", "Roles & fallbacks"], ["policy", "Runtime policy"]] as const;
@@ -36,7 +37,11 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
   const cwd = useAppStore((state) => state.cwd);
   const binary = useAppStore((state) => state.preferences.binary);
   const extraArgs = useAppStore((state) => state.preferences.extraArgs);
+  const defaults = useAppStore((state) => state.preferences.modelDefaults);
   const current = session?.model;
+  const savedModel = defaults?.model;
+  const selectedKey = savedModel ? modelKey(savedModel) : current && modelKey(current);
+  const selectedModel = savedModel ? models?.find((model) => modelKey(model) === selectedKey) ?? savedModel : current;
   const [query, setQuery] = useState("");
   const [provider, setProvider] = useState("");
   const [view, setView] = useState<ModelView>("models");
@@ -54,7 +59,7 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
   const settings = useModelSettings(options);
   const hasLaunchOverlay = options?.extraArgs.some((arg) => arg === "--config" || arg.startsWith("--config="));
   const switchingDisabled = status !== "ready" || Boolean(changing);
-  const thinking = session?.thinkingLevel ?? "";
+  const thinking = defaults?.thinking && levels.includes(defaults.thinking) ? defaults.thinking : session?.thinkingLevel ?? "";
 
   useEffect(() => {
     if (active && view === "models") searchRef.current?.focus();
@@ -116,7 +121,7 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
 
   async function choose(model: Model) {
     const state = useAppStore.getState();
-    if (changePending.current || state.status !== "ready" || model.available === false) return;
+    if (changePending.current || state.status !== "ready" || !selectable(model)) return;
     changePending.current = true;
     setChanging("model");
     try {
@@ -143,10 +148,10 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
     const count = filtered.length;
     if (!count) return;
     let next = highlightedIndex === -1 ? (delta > 0 ? 0 : count - 1) : (highlightedIndex + delta + count) % count;
-    for (let visited = 0; visited < count && filtered[next].available === false; visited++) {
+    for (let visited = 0; visited < count && !selectable(filtered[next]); visited++) {
       next = (next + delta + count) % count;
     }
-    if (filtered[next].available === false) return;
+    if (!selectable(filtered[next])) return;
     setHighlighted(modelKey(filtered[next]));
     const list = listRef.current;
     if (!list) return;
@@ -205,12 +210,12 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
           </nav>
           {view === "models" && <div className="col-start-2 row-start-1 flex min-w-0 items-center justify-end gap-2 md:col-start-3 md:max-w-xs">
             <div className="min-w-0 text-right">
-              <p className="text-xs text-muted-foreground">Current model</p>
-              <p className="truncate text-xs font-medium" title={current && modelKey(current)}>{modelLabel(current)}</p>
+              <p className="text-xs text-muted-foreground">{savedModel ? "Global model" : "Current model"}</p>
+              <p className="truncate text-xs font-medium" title={selectedKey}>{modelLabel(selectedModel)}</p>
             </div>
             <label className="flex shrink-0 flex-col gap-0.5 text-xs text-muted-foreground md:flex-row md:items-center md:gap-2">
-              Thinking
-              <select aria-label="Current session thinking level" className={cn(fieldClass, "h-7 max-w-28 px-1.5 text-xs capitalize text-foreground sm:h-8 sm:text-sm")} disabled={switchingDisabled || !levels.length} value={thinking} onChange={(event) => void changeThinking(event.target.value)}>
+              Global thinking
+              <select aria-label="Global thinking level" className={cn(fieldClass, "h-7 max-w-28 px-1.5 text-xs capitalize text-foreground sm:h-8 sm:text-sm")} disabled={switchingDisabled || !levels.length} value={thinking} onChange={(event) => void changeThinking(event.target.value)}>
                 {!levels.includes(thinking) && <option value={thinking} disabled>{thinking || "Unavailable"}</option>}
                 {levels.map((level) => <option key={level} value={level}>{level}</option>)}
               </select>
@@ -222,7 +227,7 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
       {view === "models" && <div className="mx-auto flex min-h-0 w-full max-w-screen-2xl flex-1">
         <aside aria-label="Filter models by provider" className="hidden min-h-0 w-40 shrink-0 flex-col border-r border-sidebar-border bg-sidebar/40 md:flex lg:w-44">
           <h2 className="px-3 pt-3 pb-1.5 text-[11px] font-medium text-muted-foreground">Providers</h2>
-          <div className="scroll-thin min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain px-2 pb-2">
+          <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain px-2 pb-2">
             {providerButton("", "All available", catalog.available)}
             {!!catalog.readyProviders.length && <div className="my-1 border-t" />}
             {catalog.readyProviders.map(([id, count]) => providerButton(id, id, count))}
@@ -241,7 +246,7 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
                 navigate(event.key === "ArrowDown" ? 1 : -1);
               } else if (event.key === "Enter") {
                 event.preventDefault();
-                const model = highlightedIndex >= 0 ? filtered[highlightedIndex] : filtered.find((item) => item.available !== false);
+                const model = highlightedIndex >= 0 ? filtered[highlightedIndex] : filtered.find(selectable);
                 if (model) void choose(model);
               }
             }} placeholder="Search name, ID, or provider…" clear={query ? { label: "Clear model search", onClick: () => { setQuery(""); searchRef.current?.focus(); } } : undefined} />
@@ -272,7 +277,7 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
               <span role="status" className="sr-only">{highlightedIndex >= 0 ? modelKey(filtered[highlightedIndex]) : ""}</span>
               {canClear && <Button variant="ghost" size="xs" className="-mr-1.5" onClick={clearFilters}>Clear filters</Button>}
             </div>
-            <div id={listId} ref={listRef} aria-label="Model results" className="scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain px-2" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}>
+            <div id={listId} ref={listRef} aria-label="Model results" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}>
               {!filtered.length ? <div className="grid min-h-full place-items-center p-4 text-center">
                 <div className="space-y-1.5 text-xs text-muted-foreground">
                   {modelsLoading ? <LoaderCircle aria-hidden="true" className="mx-auto mb-3 size-5 animate-spin motion-reduce:animate-none" /> : <Layers3 aria-hidden="true" className="mx-auto mb-3 size-5" />}
@@ -283,9 +288,9 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
                 {filtered.slice(start, end).map((model, offset) => {
                   const index = start + offset;
                   const selector = modelKey(model);
-                  const isCurrent = current !== undefined && current.provider === model.provider && current.id === model.id;
+                  const isCurrent = selector === selectedKey;
                   const imageInput = model.input?.includes("image");
-                  return <button key={selector} type="button" aria-current={isCurrent || undefined} disabled={switchingDisabled || model.available === false} onFocus={() => setHighlighted(selector)}
+                  return <button key={selector} type="button" aria-current={isCurrent || undefined} disabled={switchingDisabled || !selectable(model)} onFocus={() => setHighlighted(selector)}
                     onClick={() => void choose(model)} style={{ top: index * ROW_HEIGHT, height: ROW_HEIGHT - 2 }}
                     className={cn(pickerRowClass, "absolute inset-x-0",
                       highlightedIndex === index ? "bg-muted" : isCurrent ? "bg-sidebar-accent" : "enabled:hover:bg-muted/60")}>
@@ -300,7 +305,7 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
                         </span>}
                       </span>
                     </span>
-                    {isCurrent ? <span className={cn(pickerDetailClass, "flex shrink-0 items-center gap-1")}><Check aria-hidden="true" className="size-3.5" /> Current</span>
+                    {isCurrent ? <span className={cn(pickerDetailClass, "flex shrink-0 items-center gap-1")}><Check aria-hidden="true" className="size-3.5" /> {savedModel ? "Global" : "Current"}</span>
                       : model.available === false && <span className={cn(pickerDetailClass, "shrink-0")}>Unavailable</span>}
                   </button>;
                 })}

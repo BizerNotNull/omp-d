@@ -47,7 +47,8 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   }, []);
 
   async function applyAndRestart() {
-    updatePreferences(draft);
+    const { binary, extraArgs, model, theme } = draft;
+    updatePreferences({ binary, extraArgs, model, theme });
     if (!cwd) {
       onClose();
       return;
@@ -110,13 +111,13 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           <div className="flex min-h-11 shrink-0 items-center border-b px-3">
             <h2 id="settings-section-title" className="text-xs font-medium">{sections[section]}</h2>
           </div>
-          <section id="settings-native" aria-labelledby="settings-section-title" hidden={section !== "native"} className="scroll-thin relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <section id="settings-native" aria-labelledby="settings-section-title" hidden={section !== "native"} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="px-3 py-3">
               <NativeSettings active={section === "native"} />
             </div>
           </section>
 
-          <section id="settings-desktop" aria-labelledby="settings-section-title" hidden={section !== "desktop"} className="@container scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <section id="settings-desktop" aria-labelledby="settings-section-title" hidden={section !== "desktop"} className="@container min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="grid divide-y @min-[48rem]:grid-cols-2 @min-[48rem]:divide-x @min-[48rem]:divide-y-0">
               <div className="@container min-w-0 space-y-2 p-3">
                 <h3 className="text-xs font-medium">Launch preferences</h3>
@@ -193,7 +194,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                       <h3 className="text-xs font-medium">stderr</h3>
                       <span className="text-[11px] text-muted-foreground">{diagnostics.length} lines</span>
                     </div>
-                    <pre className="scroll-thin max-h-40 overflow-auto rounded-md bg-muted/40 p-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+                    <pre className="max-h-40 overflow-auto rounded-md bg-muted/40 p-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
                       {diagnostics.slice(-40).join("\n")}
                     </pre>
                   </div>

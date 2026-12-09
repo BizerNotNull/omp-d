@@ -463,3 +463,21 @@ test("stopping a local command does not abort the streaming agent or clear its m
   expect(commands).not.toContain("get_messages");
   expect(store.getState()).toMatchObject({ busy: true, pending, localExecution: undefined });
 });
+
+test("auto retry events attach attempt progress to the failing error messages", () => {
+  const error = (timestamp: number) => ({ role: "assistant" as const, content: [], errorMessage: "Rate limited", timestamp });
+  store.getState().applyFrame({ type: "agent_start" });
+  store.getState().applyFrame({ type: "message_end", messageId: "error-1", message: error(1_000) });
+  store.getState().applyFrame({ type: "auto_retry_start", attempt: 1, maxAttempts: 3 });
+  store.getState().applyFrame({ type: "message_end", messageId: "error-2", message: error(2_000) });
+  store.getState().applyFrame({ type: "auto_retry_start", attempt: 2, maxAttempts: 3 });
+  store.getState().applyFrame({ type: "auto_retry_end", success: false });
+  store.getState().applyFrame({ type: "message_end", messageId: "error-3", message: error(3_000) });
+  store.getState().applyFrame({ type: "auto_retry_start", attempt: 1, maxAttempts: 4 });
+
+  expect(store.getState().retryProgress).toEqual({
+    1_000: { attempt: 1, maxAttempts: 3 },
+    2_000: { attempt: 2, maxAttempts: 3 },
+    3_000: { attempt: 1, maxAttempts: 4 },
+  });
+});

@@ -1900,7 +1900,11 @@ function handleExtensionRequest(request: ExtensionUIRequest, set: SetState, get:
       get().setEditorText(request.text);
       return;
     case "open_url":
-      if (!remote) void openUrl(request.url).catch((error) => pushToast(set, "warning", `Could not open link: ${describeError(error)}`));
+      // The agent runs on the SSH host; web links still open in the local
+      // browser, matching how remote chat links behave. Other schemes may
+      // address host-only handlers, so they stay ignored.
+      if (remote && !/^https?:\/\//i.test(request.url)) return;
+      void openUrl(request.url).catch((error) => pushToast(set, "warning", `Could not open link: ${describeError(error)}`));
       return;
     case "cancel":
       set((state) => ({ dialogs: state.dialogs.filter((dialog) => dialog.id !== request.targetId) }));

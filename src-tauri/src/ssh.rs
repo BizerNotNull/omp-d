@@ -108,6 +108,13 @@ mod tests {
     }
 
     #[test]
+    fn remote_command_arguments_stay_single_quoted_values() {
+        let args = ["git".to_owned(), "diff".to_owned(), "--".to_owned(), "a b;$(touch /tmp/x)'quote".to_owned()];
+        let (_, script) = command("host", "/work", &args).unwrap();
+        assert!(script.ends_with("exec 'git' 'diff' '--' 'a b;$(touch /tmp/x)'\"'\"'quote'"));
+    }
+
+    #[test]
     fn missing_workspace_reports_a_clear_error_and_fails_each_launch() {
         let host = RemoteHost { destination: "host".into(), binary: None };
         let (_, script) = launch(&host, "/missing path").unwrap();

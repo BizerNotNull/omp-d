@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat renderer memory benchmark</title>
+</head>
+<body>
+  <main id="chat" style="display:flex;flex-direction:column;width:1100px;height:800px"></main>
+  <script type="module">
+    // Deterministic renderer-memory workload: mount a synthetic long session in
+    // the real ChatView, expand the full history, then let the harness read the
+    // post-GC JS heap and DOM counters over CDP.
+    import { createElement } from "react";
+    import { createRoot } from "react-dom/client";
+    import { ChatView } from "/src/components/app/ChatView.tsx";
+    import { useAppStore as store } from "/src/lib/omp/store.ts";
+    import "/src/index.css";
+
+    const TURNS = Number(new URLSearchParams(location.search).get("turns")) || 400;
+    const host = document.querySelector("#chat");
+    const root = createRoot(host);
+    let lastFrame = -Infinity;
+    const frame = () => new Promise((resolve) => {
+      function next(now) {
+        if (now <= lastFrame) requestAnimationFrame(next);
+        else {
+          lastFrame = now;
+          resolve(now);
+        }
+      }
+      requestAnimationFrame(next);
+    });
+
+    const text = (value) => ({ type: "text", text: value });
+    const user = (turn) => ({
+      role: "user",
+      content: `Inspect batch ${turn} and keep the renderer stable.`,
+      timestamp: turn * 4,
+    });
+    const assistant = (turn, content) => ({
+      role: "assistant",
+      content,
+      timestamp: turn * 4 + 1,
+      model: "fixture",
+    });
+    const paragraph = (turn, step) =>
+      `### Batch ${turn}, step ${step}\n\n`
+      + `The **renderer** keeps the mounted message tree alive while more history loads. `
+      + `Every assistant block carries prose, lists and fenced code so the projection matches a real chat. `
+      + `\`queue.length\` stays bounded and the record is appended in order.\n\n`
+      + `1. Normalize the batch key for turn ${turn}.\n2. Check \`queue.length\` before the next job.\n3. Record the result and continue.\n\n`
+      + "```ts\n"
+      + `const batch = { id: ${turn}, step: ${step} };\n`
+      + "for (const job of jobs) {\n  await run(job, batch);\n}\nconsole.log(batch);\n"
+      + "```";
+
+    const table = (turn) =>
+      `\n\n| Queue | Size | State |\n| --- | ---: | --- |\n| Ready | ${8 + turn} | open |\n| Done | ${32 + turn} | closed |`;
+
+    function toolOutput(turn) {
+      const lines = [];
+      for (let index = 0; index < 60; index++) {
+        lines.push(`run ${turn} fixture check ${index}: ok (${(index * 37) % 100}ms)`);
+      }
+      return lines.join("\n");
+    }
+
+    function makeHistory(turns) {
+      const messages = [];
+      for (let turn = 0; turn < turns; turn++) {
+        const blocks = [text(paragraph(turn, 0) + (turn % 8 === 0 ? table(turn) : ""))];
+        messages.push(user(turn), assistant(turn, blocks));
+        if (turn % 6 === 0) {
+          const id = `tool-${turn}`;
+          blocks.push({
+            type: "toolCall",
+            id,
+            name: "bash",
+            arguments: { command: `bun test batch-${turn}.test.ts` },
+          });
+          messages.push({
+            role: "toolResult",
+            toolCallId: id,
+            toolName: "bash",
+            content: [text(toolOutput(turn))],
+            isError: false,
+            timestamp: turn * 4 + 2,
+          });
+        }
+      }
+      return messages;
+    }
+
+    function check(condition, message) {
+      if (!condition) throw new Error(message);
+    }
+
+    const viewport = () => host.querySelector(".overflow-y-auto");
+    const earlierButton = () => [...host.querySelectorAll("button")]
+      .find((button) => button.textContent.trim() === "Load earlier messages");
+
+    async function mount(turns) {
+      store.setState({
+        messages: makeHistory(turns),
+        pending: [],
+        status: "ready",
+        busy: false,
+        session: { sessionId: `benchmark-${turns}` },
+      });
+      root.render(createElement(ChatView));
+      const deadline = performance.now() + 30_000;
+      do {
+        await frame();
+        check(performance.now() < deadline, `History with ${turns} turns did not mount`);
+      } while (!host.textContent.includes(`Batch ${turns - 1}, step 0`) || !atBottom());
+      await document.fonts.ready;
+    }
+
+    function atBottom() {
+      const element = viewport();
+      return element.scrollHeight - element.scrollTop - element.clientHeight < 2;
+    }
+
+    async function loadFullHistory() {
+      let pages = 0;
+      while (earlierButton()) {
+        check(++pages <= 400, "Full history did not finish loading");
+        earlierButton().click();
+        await frame();
+        await frame();
+      }
+      check(pages > 0, "The benchmark history never exposed earlier pages");
+      await frame();
+      return pages;
+    }
+
+    globalThis.renderBench = {
+      async run() {
+        await mount(TURNS);
+        const pages = await loadFullHistory();
+        await frame();
+        await frame();
+        return {
+          pages,
+          messages: store.getState().messages.length,
+          elements: host.querySelectorAll("*").length,
+        };
+      },
+    };
+  </script>
+</body>
+</html>

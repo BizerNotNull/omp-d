@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { build } from "vite";
 
-const fixture = "tests/ui-benchmark.html";
+// --memory runs the same production build against the renderer-memory fixture
+// and reports post-GC heap and DOM counters instead of frame timings.
+const memoryMode = process.argv.includes("--memory");
+const fixture = memoryMode ? "tests/render-memory.html" : "tests/ui-benchmark.html";
 const sampleCount = 3;
 
 async function findBrowser() {
@@ -133,6 +136,39 @@ async function measure(page, url, sample) {
   return values;
 }
 
+async function measureMemory(page, url, sample) {
+  const query = `?sample=${sample}`;
+  const navigation = await page.call("Page.navigate", { url: url + query });
+  if (navigation.errorText) throw new Error(navigation.errorText);
+  await waitFor("memory fixture", async () => {
+    try {
+      return await evaluate(page, `location.search === ${JSON.stringify(query)} && !!globalThis.renderBench`);
+    } catch (error) {
+      // A navigation can invalidate the previous document's execution context.
+      if (!/context.*destroyed|cannot find context|navigated/i.test(error.message)) throw error;
+      return false;
+    }
+  });
+  const workload = await evaluate(page, "renderBench.run()");
+  if (!workload || workload.messages < 100 || workload.pages < 1) {
+    throw new Error("Memory fixture returned an incomplete workload");
+  }
+  // Live bytes only: collect repeatedly so the sample excludes dead objects
+  // left by the last render pass.
+  for (let pass = 0; pass < 3; pass++) await page.call("HeapProfiler.collectGarbage");
+  const heap = await page.call("Runtime.getHeapUsage");
+  const counters = await page.call("Memory.getDOMCounters");
+  const values = {
+    renderer_heap_mb: heap.usedSize / (1024 * 1024),
+    dom_nodes: counters.nodes,
+    js_listeners: counters.jsEventListeners,
+  };
+  for (const [name, value] of Object.entries(values)) {
+    if (!Number.isFinite(value) || value <= 0) throw new Error(`Invalid metric ${name}: ${value}`);
+  }
+  return values;
+}
+
 async function benchmark() {
   const executable = await findBrowser();
   const temp = await mkdtemp(join(tmpdir(), "ompd-ui-bench-"));
@@ -163,6 +199,8 @@ async function benchmark() {
       "--disable-background-networking", "--disable-component-update", "--disable-extensions", "--no-proxy-server",
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--disable-background-timer-throttling",
       "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+      // A BFCache entry keeps the previous sample's document (and its heap) alive.
+      "--disable-features=BackForwardCache",
       "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank",
     ], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     const base = await waitFor("Chromium DevTools port", async () => {
@@ -190,9 +228,10 @@ async function benchmark() {
     await page.call("Emulation.setDeviceMetricsOverride", { width: 1024, height: 768, deviceScaleFactor: 1, mobile: false });
     await page.call("Performance.enable");
     const samples = [];
-    console.error(`${version.Browser}: ${sampleCount} warmed samples (160 history turns, 72 stream updates, 48 scroll steps each)`);
+    console.error(`${version.Browser}: ${sampleCount} ${memoryMode ? "memory samples (400 history turns, full history mounted)" : "warmed samples (160 history turns, 72 stream updates, 48 scroll steps each)"}`);
+    const runSample = memoryMode ? measureMemory : measure;
     for (let i = 0; i < sampleCount; i++) {
-      samples.push(await measure(page, new URL(fixture, server.url).href, i + 1));
+      samples.push(await runSample(page, new URL(fixture, server.url).href, i + 1));
     }
     return Object.fromEntries(Object.keys(samples[0]).map((name) => [name, percentile(samples.map((sample) => sample[name]), 0.5)]));
   } finally {

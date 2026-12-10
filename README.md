@@ -57,7 +57,8 @@ process for each session and uses its remote credentials and configuration.
 Local and SSH sessions can run at the same time. Remote session files stay on
 the host. Search saved sessions in the SSH workspace sidebar, or use
 `/resume <session ID or absolute path>` to open one directly. The app remembers
-the last selected workspace and saved session.
+the last selected workspace and saved session, and lists recent SSH workspaces
+in the project selector so returning to a host does not require retyping it.
 Reconnect starts a new process and restores the saved conversation, not a
 running turn or an existing TUI. **SSH terminal** opens a separate remote shell
 in the workspace, and the Inspector shows Git changes read from the host. Both

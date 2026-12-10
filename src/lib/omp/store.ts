@@ -37,6 +37,7 @@ import type {
 } from "./types";
 import { firstLine, imageBlocks, stripPrivateUse } from "./format";
 import { formatPathReferences } from "./file-reference";
+import { rememberRecentRemote } from "./recent-remote";
 import { parseLocalExecution, pythonShellCommand, type LocalExecution } from "./local-execution";
 import type { RetryProgress } from "./transcript";
 
@@ -2069,6 +2070,7 @@ function persistActiveRuntime(active: AppState) {
     if (active.cwd && active.status === "ready" && !active.hydrating) {
       const path = hasSessionActivity(active) ? active.session?.sessionFile : undefined;
       localStorage.setItem(LAST_REMOTE_KEY, JSON.stringify({ cwd: active.cwd, remote: active.remote, path }));
+      rememberRecentRemote(active.cwd, active.remote);
     }
     return;
   }

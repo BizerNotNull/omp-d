@@ -27,6 +27,10 @@ fn connection_args(destination: &str, cwd: &str, tty: bool) -> Result<Vec<String
 
 /// The command string is interpreted by the remote account's POSIX login shell,
 /// not by a local shell. Keep the workspace and executable as distinct arguments.
+fn enter_workspace(cwd: &str) -> String {
+    format!("CDPATH= cd -P {cwd} || {{ printf 'omp-d: remote workspace not found: %s\\n' {cwd} >&2; exit 1; }}", cwd = quote(cwd))
+}
+
 pub fn launch(host: &RemoteHost, cwd: &str) -> Result<(Vec<String>, String), String> {
     let args = connection_args(&host.destination, cwd, false)?;
     let binary = host.binary.as_deref().unwrap_or("omp");
@@ -35,7 +39,7 @@ pub fn launch(host: &RemoteHost, cwd: &str) -> Result<(Vec<String>, String), Str
     }
     let extension = include_str!("workspace-extension.mjs").replace("\r\n", "\n");
     let script = format!(
-        "CDPATH= cd -P {cwd} || exit\n\
+        "{enter}\n\
          dir=$(mktemp -d) || exit\n\
          trap 'rm -f \"$dir/workspace.mjs\"; rmdir \"$dir\"' EXIT\n\
          trap 'exit 1' HUP INT TERM\n\
@@ -43,14 +47,14 @@ pub fn launch(host: &RemoteHost, cwd: &str) -> Result<(Vec<String>, String), Str
          {extension}\n\
          OMPD_WORKSPACE_EXTENSION\n\
          {binary} --mode rpc-ui --cwd \"$PWD\" --extension \"$dir/workspace.mjs\"",
-        cwd = quote(cwd), binary = quote(binary),
+        enter = enter_workspace(cwd), binary = quote(binary),
     );
     Ok((args, script))
 }
 
 pub fn terminal(destination: &str, cwd: &str) -> Result<(Vec<String>, String), String> {
     let args = connection_args(destination, cwd, true)?;
-    let script = format!("CDPATH= cd -P {} || exit; exec \"${{SHELL:-/bin/sh}}\" -i", quote(cwd));
+    let script = format!("{}; exec \"${{SHELL:-/bin/sh}}\" -i", enter_workspace(cwd));
     Ok((args, script))
 }
 
@@ -62,7 +66,7 @@ pub fn command(destination: &str, cwd: &str, command: &[String]) -> Result<(Vec<
         return Err("A remote command is required.".into());
     }
     let command = command.iter().map(|arg| quote(arg)).collect::<Vec<_>>().join(" ");
-    let script = format!("CDPATH= cd -P {} || exit; exec {command}", quote(cwd));
+    let script = format!("{}; exec {command}", enter_workspace(cwd));
     Ok((args, script))
 }
 
@@ -97,9 +101,22 @@ mod tests {
         assert_eq!(args.last().map(String::as_str), Some("ops@host"));
         assert!(args.iter().any(|arg| arg == "StrictHostKeyChecking=yes"));
         assert!(args.iter().any(|arg| arg == "BatchMode=yes"));
-        assert_eq!(command, "CDPATH= cd -P '/work/it'\"'\"'s; $(literal)' || exit; exec \"${SHELL:-/bin/sh}\" -i");
+        assert!(command.starts_with("CDPATH= cd -P '/work/it'\"'\"'s; $(literal)' || { printf"));
+        assert!(command.ends_with("exec \"${SHELL:-/bin/sh}\" -i"));
         assert!(terminal("-host", "/work").is_err());
         assert!(terminal("host", "relative").is_err());
+    }
+
+    #[test]
+    fn missing_workspace_reports_a_clear_error_and_fails_each_launch() {
+        let host = RemoteHost { destination: "host".into(), binary: None };
+        let (_, script) = launch(&host, "/missing path").unwrap();
+        assert!(script.starts_with("CDPATH= cd -P '/missing path' || { printf 'omp-d: remote workspace not found: %s\\n' '/missing path' >&2; exit 1; }"));
+        let (_, terminal) = terminal("host", "/missing").unwrap();
+        assert!(terminal.contains("omp-d: remote workspace not found"));
+        let (_, command) = command("host", "/missing", &["git".into(), "status".into()]).unwrap();
+        assert!(command.contains("omp-d: remote workspace not found"));
+        assert!(command.ends_with("exec 'git' 'status'"));
     }
 
     #[cfg(unix)]

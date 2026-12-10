@@ -113,6 +113,10 @@ drafts. Replaced scopes and stale requests cannot update the current editor.
 
 Changes persist in omp's configuration, independently of the running agent.
 The explicit restart action uses the existing session-preserving restart path.
+For an SSH workspace the same `config list --json`, `config set`, and
+`config reset` commands run on the host through the validated SSH launcher;
+listing and write validation remain the host CLI's, and no local project
+defaults or launcher overlays are copied into the remote configuration.
 Native terminal appearance settings do not change the desktop renderer.
 Config commands do not accept launcher `--config` flags; the editor warns
 about that difference and never writes an overlay or project file.

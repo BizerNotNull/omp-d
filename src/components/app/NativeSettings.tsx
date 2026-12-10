@@ -40,14 +40,19 @@ const textareaClass = "w-full min-w-0 resize-y rounded-md border border-input bg
 
 export const NativeSettings = memo(function NativeSettings({ active }: { active: boolean }) {
   const cwd = useAppStore((state) => state.cwd);
+  const remote = useAppStore((state) => state.remote);
   const binary = useAppStore((state) => state.preferences.binary);
   const extraArgs = useAppStore((state) => state.preferences.extraArgs);
   const id = useId();
-  const options = useMemo<StartOptions | undefined>(() => cwd ? {
+  const options = useMemo<StartOptions | undefined>(() => !cwd ? undefined : remote ? {
+    cwd,
+    binary: remote.binary?.trim() || "omp",
+    remote,
+  } : {
     cwd,
     binary: binary.trim() || "omp",
     extraArgs: splitExtraArgs(extraArgs),
-  } : undefined, [cwd, binary, extraArgs]);
+  }, [cwd, binary, extraArgs, remote]);
   const [reload, setReload] = useState(0);
   const scope = useMemo(() => JSON.stringify([options, reload]), [options, reload]);
   const currentScope = useRef(scope);

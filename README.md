@@ -63,8 +63,8 @@ running turn or an existing TUI. **SSH terminal** opens a separate remote shell
 in the workspace, and the Inspector shows Git changes read from the host. Both
 use the same trusted SSH host. Git changes cannot be staged or committed over
 SSH; use the SSH terminal. File links in agent output open a read-only remote
-preview. Provider settings and local file opening stay unavailable for an SSH
-workspace.
+preview, and Settings reads and writes the host's global omp configuration.
+Provider sign-in and local file opening stay unavailable for an SSH workspace.
 
 ## Build
 
@@ -78,7 +78,8 @@ The bundled app expects `omp` on `PATH` unless **Desktop & runtime** in Settings
 
 Open Settings from the toolbar, `Ctrl+,` (`Cmd+,` on macOS), or `/settings`.
 The **Oh My Pi** section reads every option exposed by `omp config list --json`,
-including options outside the TUI's usual tabs. Save writes to native global
+including options outside the TUI's usual tabs; for an SSH workspace that
+command and its writes run on the host. Save writes to native global
 `config.yml`; Reset removes that global override without changing project
 configuration. Reload discards unsaved drafts. Restart the agent after saving
 to apply changes to the running session. Terminal appearance options configure

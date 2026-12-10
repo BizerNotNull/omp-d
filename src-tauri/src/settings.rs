@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
@@ -71,31 +72,64 @@ fn profile(options: &StartOptions) -> Option<&str> {
 }
 
 async fn execute(options: &StartOptions, args: &[&str], writing: bool) -> Result<Vec<u8>, String> {
-    let cwd = std::fs::canonicalize(&options.cwd)
-        .map_err(|_| "Cannot open settings project directory".to_string())?;
-    if !cwd.is_dir() {
-        return Err("Settings project path is not a directory".into());
-    }
     let program = options.binary.as_deref().map(str::trim)
         .filter(|value| !value.is_empty()).unwrap_or("omp");
-    let mut command = Command::new(program);
-    command.args(args).current_dir(cwd)
+    let mut command = if let Some(host) = &options.remote {
+        // The native CLI runs on the host; its JSON and validation stay authoritative.
+        let mut remote = vec![program.to_owned()];
+        remote.extend(args.iter().map(|arg| (*arg).to_owned()));
+        let (ssh_args, script) = crate::ssh::command(&host.destination, &options.cwd, &remote)?;
+        let mut ssh = Command::new("ssh");
+        ssh.args(&ssh_args).arg(script);
+        ssh
+    } else {
+        let cwd = std::fs::canonicalize(&options.cwd)
+            .map_err(|_| "Cannot open settings project directory".to_string())?;
+        if !cwd.is_dir() {
+            return Err("Settings project path is not a directory".into());
+        }
+        let mut local = Command::new(program);
+        local.args(args).current_dir(cwd);
+        // Config commands do not accept launcher --config/extension/session flags.
+        if let Some(profile) = profile(options) {
+            local.env("OMP_PROFILE", profile);
+        }
+        local
+    };
+    command
         .env("NO_COLOR", "1").env("FORCE_COLOR", "0")
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .kill_on_drop(true);
-    // Config commands do not accept launcher --config/extension/session flags.
-    if let Some(profile) = profile(options) {
-        command.env("OMP_PROFILE", profile);
-    }
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
-    let output = tokio::time::timeout(Duration::from_secs(30), command.output()).await
+    let output = tokio::time::timeout(Duration::from_secs(30), async move {
+        let mut child = command.spawn()
+            .map_err(|_| "Cannot execute configured omp binary for settings".to_string())?;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let stdout_pipe = child.stdout.take().ok_or("Settings CLI stdout is unavailable")?;
+        let stderr_pipe = child.stderr.take().ok_or("Settings CLI stderr is unavailable")?;
+        let (_, _, status) = tokio::try_join!(
+            async {
+                let mut limited = stdout_pipe.take(8 * 1024 * 1024 + 1);
+                limited.read_to_end(&mut stdout).await
+            },
+            async {
+                let mut limited = stderr_pipe.take(64 * 1024);
+                limited.read_to_end(&mut stderr).await
+            },
+            child.wait(),
+        ).map_err(|error| error.to_string())?;
+        if stdout.len() as u64 > 8 * 1024 * 1024 {
+            return Err("Settings output exceeds the size limit".to_string());
+        }
+        Ok::<_, String>(std::process::Output { status, stdout, stderr })
+    }).await
         .map_err(|_| if writing {
             "Settings CLI timed out after 30 seconds; reload to check whether the write completed".to_string()
         } else {
             "Settings CLI timed out after 30 seconds".to_string()
-        })?
-        .map_err(|_| "Cannot execute configured omp binary for settings".to_string())?;
+        })??;
     if !output.status.success() {
         // Native parse/validation errors can echo submitted values or existing credentials.
         // Classify known failures without returning any subprocess text to the frontend.

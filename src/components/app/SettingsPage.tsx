@@ -39,7 +39,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const disconnect = useAppStore((state) => state.disconnect);
   const [draft, setDraft] = useState<Preferences>(loadPreferences);
   const [applyBusy, setApplyBusy] = useState(false);
-  const [section, setSection] = useState<SettingsSection>(remote ? "desktop" : "native");
+  const [section, setSection] = useState<SettingsSection>("native");
   const themeId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -114,8 +114,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           </div>
           <section id="settings-native" aria-labelledby="settings-section-title" hidden={section !== "native"} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="px-3 py-3">
-              {remote ? <p className="text-xs text-muted-foreground">Configure Oh My Pi on {remote.destination}.</p>
-                : <NativeSettings active={section === "native"} />}
+              <NativeSettings active={section === "native"} />
             </div>
           </section>
 

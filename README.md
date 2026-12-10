@@ -59,8 +59,9 @@ the host. Search saved sessions in the SSH workspace sidebar, or use
 `/resume <session ID or absolute path>` to open one directly. The app remembers
 the last selected workspace and saved session.
 Reconnect starts a new process and restores the saved conversation, not a
-running turn or an existing TUI. The local Git inspector, embedded terminal,
-file opening, and provider settings are not available for an SSH workspace.
+running turn or an existing TUI. **SSH terminal** opens a separate remote shell
+in the workspace using the same trusted SSH host. The Git inspector, file
+opening, and provider settings are not available for an SSH workspace.
 
 ## Build
 

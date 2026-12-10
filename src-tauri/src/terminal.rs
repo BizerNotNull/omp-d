@@ -76,27 +76,25 @@ pub async fn terminal_create(
     state: State<'_, TerminalState>,
     id: String,
     cwd: String,
+    destination: Option<String>,
     cols: u16,
     rows: u16,
     on_event: Channel<TerminalEvent>,
 ) -> Result<(), String> {
     let registry = state.inner().0.clone();
-    tauri::async_runtime::spawn_blocking(move || create(registry, id, cwd, size(cols, rows)?, on_event))
+    tauri::async_runtime::spawn_blocking(move || create(registry, id, terminal_command(&cwd, destination.as_deref())?, size(cols, rows)?, on_event))
         .await.map_err(|error| error.to_string())?
 }
 
 fn create(
     registry: Arc<Mutex<Registry>>,
     id: String,
-    cwd: String,
+    command: CommandBuilder,
     size: PtySize,
     channel: Channel<TerminalEvent>,
 ) -> Result<(), String> {
     if id.is_empty() || id.len() > 128 {
         return Err("Invalid terminal id".into());
-    }
-    if !std::path::Path::new(&cwd).is_dir() {
-        return Err("Terminal working directory does not exist".into());
     }
     // Serialize creation with close/shutdown so no late spawn can escape them.
     let mut entries = registry.lock().unwrap();
@@ -163,13 +161,6 @@ fn create(
         session.master.lock().unwrap().take();
         session.finish(status);
     }).map_err(|error| error.to_string())?;
-    #[cfg(windows)]
-    let shell = std::env::var_os("COMSPEC").filter(|value| !value.is_empty()).unwrap_or_else(|| "cmd.exe".into());
-    #[cfg(not(windows))]
-    let shell = std::env::var_os("SHELL").filter(|value| !value.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-    let mut command = CommandBuilder::new(shell);
-    command.cwd(&cwd);
-    command.env("TERM", "xterm-256color");
     let mut child = pair.slave.spawn_command(command).map_err(|error| error.to_string())?;
     drop(pair.slave);
     let tree = match ProcessTree::new(child.as_ref()) {
@@ -202,6 +193,36 @@ fn create(
     }
     entries.sessions.insert(id, session);
     Ok(())
+}
+
+fn terminal_command(cwd: &str, destination: Option<&str>) -> Result<CommandBuilder, String> {
+    let mut command = if let Some(destination) = destination {
+        let (args, script) = crate::ssh::terminal(destination, cwd)?;
+        #[cfg(windows)]
+        let mut ssh = CommandBuilder::new("ssh.exe");
+        #[cfg(not(windows))]
+        let mut ssh = CommandBuilder::new("ssh");
+        // ConPTY rebuilds its base environment from the registry on Windows.
+        // Keep the launcher's PATH, just as the RPC connection does.
+        #[cfg(windows)]
+        if let Some(path) = std::env::var_os("PATH") { ssh.env("PATH", path); }
+        for arg in args { ssh.arg(arg); }
+        ssh.arg(script);
+        ssh
+    } else {
+        if !std::path::Path::new(cwd).is_dir() {
+            return Err("Terminal working directory does not exist".into());
+        }
+        #[cfg(windows)]
+        let shell = std::env::var_os("COMSPEC").filter(|value| !value.is_empty()).unwrap_or_else(|| "cmd.exe".into());
+        #[cfg(not(windows))]
+        let shell = std::env::var_os("SHELL").filter(|value| !value.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+        let mut local = CommandBuilder::new(shell);
+        local.cwd(cwd);
+        local
+    };
+    command.env("TERM", "xterm-256color");
+    Ok(command)
 }
 
 fn read_output(mut reader: Box<dyn Read + Send>, session: &Session, channel: &Channel<TerminalEvent>) {

@@ -1,6 +1,11 @@
 import { Channel, isTauri } from "@tauri-apps/api/core";
 import { invoke } from "@/lib/diagnostics";
 
+export interface TerminalTarget {
+  cwd: string;
+  destination?: string;
+}
+
 export type TerminalEvent =
   | { type: "data"; data: number[] }
   | { type: "exit"; code: number }
@@ -20,7 +25,7 @@ export class TerminalSession {
   private created = false;
 
   constructor(
-    cwd: string,
+    target: TerminalTarget,
     cols: number,
     rows: number,
     private readonly onEvent: (event: TerminalEvent) => void,
@@ -32,15 +37,15 @@ export class TerminalSession {
       // Preserve raw bytes; xterm maintains its decoder across channel messages.
       this.onEvent(event);
     };
-    this.queue = this.start(cwd, cols, rows).catch((error: unknown) => {
+    this.queue = this.start(target, cols, rows).catch((error: unknown) => {
       this.ended = true;
       if (!this.closed) this.onEvent({ type: "error", message: terminalError(error) });
     });
   }
 
-  private async start(cwd: string, cols: number, rows: number): Promise<void> {
+  private async start(target: TerminalTarget, cols: number, rows: number): Promise<void> {
     if (!isTauri()) throw new Error("The terminal requires the desktop app. Native shells are unavailable in a browser.");
-    await invoke<void>("terminal_create", { id: this.id, cwd, cols, rows, onEvent: this.channel });
+    await invoke<void>("terminal_create", { id: this.id, ...target, cols, rows, onEvent: this.channel });
     this.created = true;
     if (!this.closed && !this.ended) this.onReady();
   }

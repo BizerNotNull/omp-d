@@ -120,10 +120,12 @@ about that difference and never writes an overlay or project file.
 
 ## Embedded terminal
 
-`AppShell` lazy-loads `TerminalPanel` on the first terminal toggle. Its workspace
-key unmounts all terminal views when the cwd changes. Hiding the panel or changing
-chat sessions leaves the xterm instances and shells alive. Closing a tab disposes
-its view and sends an idempotent native close.
+`AppShell` lazy-loads `TerminalPanel` on the first terminal toggle. Local and
+SSH panels are separate; SSH panels are keyed by destination and cwd, not
+the local machine's path rules. Replacing the workspace unmounts its views.
+Hiding a panel or selecting another conversation in the same workspace leaves
+its xterm instances and shells alive. Closing a tab sends an idempotent native
+close.
 
 `src/lib/terminal/session.ts` creates a UUID and Tauri `Channel` before invoking
 `terminal_create`. Create, input, resize and close share an ordered per-session
@@ -131,6 +133,8 @@ promise queue; teardown waits for a pending create to avoid orphaning a late
 spawn. `terminal.rs` owns the PTYs through `portable-pty`, with independent
 blocking reader, writer and child-wait workers. Input has a bounded queue;
 dimensions are validated before opening or resizing a PTY.
+An SSH terminal uses the same host validation and key/host-verification policy
+as the RPC connection, with a remote PTY instead of the RPC stdio transport.
 
 Output uses raw byte arrays, preserving UTF-8 sequences split between PTY reads.
 xterm decodes those bytes and handles ANSI/control sequences; shell output never

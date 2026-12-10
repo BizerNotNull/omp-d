@@ -25,8 +25,10 @@ import { sessionPathKey, useSessionNavigation } from "@/lib/omp/navigation";
 import { stripAnsi } from "@/lib/omp/format";
 import { InspectorDetail } from "./InspectorDetail";
 import { useInspectorData, type InspectorSelection } from "@/lib/omp/inspector-data";
+import type { TerminalTarget } from "@/lib/terminal/session";
 
 const TerminalPanel = lazy(() => import("./TerminalPanel").then((module) => ({ default: module.TerminalPanel })));
+type TerminalKind = "local" | "ssh";
 
 interface PendingGitAction {
   cwd: string;
@@ -61,9 +63,12 @@ export function AppShell() {
   const [usageOpen, setUsageOpen] = useState(false);
   const [authRevision, setAuthRevision] = useState(0);
   const usage = usePlanUsage(inspectorCwd, preferences.binary, preferences.extraArgs, authRevision, usageOpen);
-  const [terminalOpen, setTerminalOpen] = useState(false);
-  const [terminalWorkspace, setTerminalWorkspace] = useState<string>();
-  const terminalVisible = !remote && terminalOpen && terminalWorkspace === cwd;
+  const [terminals, setTerminals] = useState<Partial<Record<TerminalKind, TerminalTarget & { open: boolean }>>>({});
+  const destination = remote?.destination;
+  const terminalKind: TerminalKind = remote ? "ssh" : "local";
+  const activeTerminal = terminals[terminalKind];
+  const terminalMatches = activeTerminal?.cwd === cwd && activeTerminal?.destination === destination;
+  const terminalVisible = terminalMatches && Boolean(activeTerminal?.open);
   const [gitRevision, setGitRevision] = useState(0);
   const [gitPending, setGitPending] = useState(false);
   const gitRunning = useRef(false);
@@ -146,12 +151,14 @@ export function AppShell() {
     }
   }
 
-  function toggleTerminal() {
-    if (!cwd || remote) return;
-    if (conversationLoading) return;
-    setTerminalWorkspace(cwd);
-    setTerminalOpen(!terminalVisible);
-  }
+  const toggleTerminal = useCallback(() => {
+    if (!cwd || conversationLoading) return;
+    setTerminals((current) => {
+      const target = current[terminalKind];
+      const same = target?.cwd === cwd && target.destination === destination;
+      return { ...current, [terminalKind]: { cwd, destination, open: !same || !target.open } };
+    });
+  }, [cwd, destination, terminalKind, conversationLoading]);
 
   useEffect(() => {
     void bootstrap();
@@ -174,15 +181,12 @@ export function AppShell() {
         openSettings();
       } else if (!settingsOpen && (event.ctrlKey || event.metaKey) && event.code === "Backquote" && !event.altKey) {
         event.preventDefault();
-        if (cwd && !remote && !conversationLoading) {
-          setTerminalWorkspace(cwd);
-          setTerminalOpen((open) => terminalWorkspace !== cwd || !open);
-        }
+        toggleTerminal();
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cwd, remote, terminalWorkspace, conversationLoading, openSettings, settingsOpen]);
+  }, [toggleTerminal, openSettings, settingsOpen]);
 
   function closePanel() {
     setUsageOpen(false);
@@ -266,11 +270,16 @@ export function AppShell() {
               <ChatView key={`chat-${activeRuntimeId}`} />
               <Composer key={`composer-${activeRuntimeId}`} active={!modelsOpen && !settingsOpen && !selection && !conversationLoading} onOpenModels={openModels} onOpenSettings={openSettings} onOpenUsage={openUsage} onResume={resumeSession} />
             </div>
-            {terminalWorkspace && (remote || terminalWorkspace === cwd) && (
-              <Suspense fallback={terminalVisible && !settingsOpen && !conversationLoading ? <div role="status" className="flex items-center gap-2 border-t p-3 text-xs text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />Loading terminal…</div> : null}>
-                <TerminalPanel key={terminalWorkspace} cwd={terminalWorkspace} open={terminalVisible && !settingsOpen && !modelsOpen && !conversationLoading} onHide={() => setTerminalOpen(false)} />
-              </Suspense>
-            )}
+            {(["local", "ssh"] as const).map((kind) => {
+              const target = terminals[kind];
+              const selected = kind === terminalKind;
+              if (!target || (selected && !terminalMatches)) return null;
+              const visible = selected && terminalVisible && !settingsOpen && !modelsOpen && !conversationLoading;
+              return <Suspense key={JSON.stringify([kind, target.destination, target.cwd])} fallback={visible ? <div role="status" className="flex items-center gap-2 border-t p-3 text-xs text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />Loading terminal…</div> : null}>
+                <TerminalPanel target={target} open={visible} onHide={() => setTerminals((current) =>
+                  current[kind] === target ? { ...current, [kind]: { ...target, open: false } } : current)} />
+              </Suspense>;
+            })}
           </main>
           {panelOpen && !remote && !modelsOpen && (
             <RightPanel data={inspector} onInspect={inspect} onClose={closePanel}

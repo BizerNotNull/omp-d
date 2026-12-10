@@ -4,7 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { ChevronDown, Maximize2, Minimize2, Plus, TerminalSquare, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/lib/omp/store";
-import { TerminalSession, terminalError } from "@/lib/terminal/session";
+import { TerminalSession, terminalError, type TerminalTarget } from "@/lib/terminal/session";
 import { cn } from "@/lib/utils";
 import "@xterm/xterm/css/xterm.css";
 
@@ -13,7 +13,7 @@ type TerminalTab = { id: string; number: number; error?: string };
 type TerminalTabs = { tabs: TerminalTab[]; activeId?: string };
 
 export interface TerminalPanelProps {
-  cwd: string;
+  target: TerminalTarget;
   open: boolean;
   onHide: () => void;
 }
@@ -44,8 +44,8 @@ function terminalTheme(dark: boolean) {
   };
 }
 
-function ShellView({ cwd, visible, tabId, onStatus }: {
-  cwd: string;
+function ShellView({ target, visible, tabId, onStatus }: {
+  target: TerminalTarget;
   visible: boolean;
   tabId: string;
   onStatus: (id: string, status: ShellStatus) => void;
@@ -55,6 +55,7 @@ function ShellView({ cwd, visible, tabId, onStatus }: {
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<(() => void) | null>(null);
   const visibleRef = useRef(visible);
+  const { cwd, destination } = target;
   visibleRef.current = visible;
 
   useEffect(() => {
@@ -91,12 +92,14 @@ function ShellView({ cwd, visible, tabId, onStatus }: {
       terminal.attachCustomKeyEventHandler((event) => !((event.ctrlKey || event.metaKey) && event.code === "Backquote"));
       const input = terminal.onData((data) => session?.write(data));
       const resize = terminal.onResize(({ cols, rows }) => session?.resize(cols, rows));
-      session = new TerminalSession(cwd, terminal.cols, terminal.rows, (event) => {
+      session = new TerminalSession({ cwd, destination }, terminal.cols, terminal.rows, (event) => {
         if (disposed) return;
         if (event.type === "data") {
           terminal.write(new Uint8Array(event.data));
         } else if (event.type === "exit") {
-          onStatus(tabId, { state: "closed" });
+          onStatus(tabId, destination && event.code !== 0
+            ? { state: "error", message: `SSH terminal exited with code ${event.code}.` }
+            : { state: "closed" });
         } else {
           onStatus(tabId, { state: "error", message: event.message });
           terminal.write(`\r\n[Terminal error: ${event.message.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")}]\r\n`);
@@ -131,7 +134,7 @@ function ShellView({ cwd, visible, tabId, onStatus }: {
       fitRef.current = null;
       return () => { disposed = true; };
     }
-  }, [cwd, tabId, onStatus]);
+  }, [cwd, destination, tabId, onStatus]);
 
   useEffect(() => {
     const terminal = terminalRef.current;
@@ -158,7 +161,7 @@ function heightBounds() {
   return { min: Math.min(140, max), max };
 }
 
-export function TerminalPanel({ cwd, open, onHide }: TerminalPanelProps) {
+export function TerminalPanel({ target, open, onHide }: TerminalPanelProps) {
   const [{ tabs, activeId }, setTabState] = useState<TerminalTabs>({ tabs: [] });
   const [height, setHeight] = useState(() => Math.min(280, heightBounds().max));
   const [maximized, setMaximized] = useState(false);
@@ -270,7 +273,7 @@ export function TerminalPanel({ cwd, open, onHide }: TerminalPanelProps) {
       />
       <div className="flex h-9 shrink-0 items-center gap-2 border-b px-2">
         <TerminalSquare className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="text-xs font-medium">Terminal</span>
+        <span className="max-w-40 truncate text-xs font-medium" title={target.destination}>{target.destination ?? "Terminal"}</span>
         <div role="tablist" aria-label="Terminal tabs" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {tabs.map((tab) => {
             const label = `Shell ${tab.number}${tab.error !== undefined ? " · error" : ""}`;
@@ -308,7 +311,7 @@ export function TerminalPanel({ cwd, open, onHide }: TerminalPanelProps) {
       </div>
       {activeError !== undefined && <div role="alert" className="max-h-20 shrink-0 overflow-auto break-words border-b px-3 py-1.5 text-xs text-destructive">{activeError}</div>}
       <div className="relative m-2 min-h-0 flex-1">
-        {tabs.map((tab) => <ShellView key={tab.id} cwd={cwd} visible={open && activeId === tab.id} tabId={tab.id} onStatus={onStatus} />)}
+        {tabs.map((tab) => <ShellView key={tab.id} target={target} visible={open && activeId === tab.id} tabId={tab.id} onStatus={onStatus} />)}
       </div>
     </section>
   );

@@ -67,13 +67,40 @@ function indexTools(messages: AgentMessage[], base = emptyToolIndex) {
 }
 
 const HISTORY_PAGE_SIZE = 16;
+// Mounted-history window: prune back to KEEP rows once MAX are mounted while
+// the conversation is followed at the bottom, so a fully loaded history does
+// not keep every message (and its React elements) alive.
+const MAX_MOUNTED_MESSAGES = 80;
+const KEEP_MOUNTED_MESSAGES = 40;
+const EXPAND_SCROLL_TOP = 240;
+
+function isVisibleRow(message: AgentMessage, callIds: Set<string>) {
+  return isUserVisible(message) && !(isToolResult(message) && callIds.has(message.toolCallId));
+}
+
+function tailStart(messages: AgentMessage[], keep: number, callIds: Set<string>) {
+  let start = messages.length;
+  let visible = 0;
+  while (start > 0 && visible < keep) {
+    if (isVisibleRow(messages[--start], callIds)) ++visible;
+  }
+  return start;
+}
+
+function visibleBetween(messages: AgentMessage[], from: number, to: number, callIds: Set<string>) {
+  let count = 0;
+  for (let index = from; index < to; index++) {
+    if (isVisibleRow(messages[index], callIds)) ++count;
+  }
+  return count;
+}
 
 function previousHistoryStart(messages: AgentMessage[], end: number, callIds: Set<string>) {
   let start = end;
   let remaining = HISTORY_PAGE_SIZE;
   while (start > 0 && remaining > 0) {
     const message = messages[--start];
-    if (isUserVisible(message) && !(isToolResult(message) && callIds.has(message.toolCallId))) {
+    if (isVisibleRow(message, callIds)) {
       --remaining;
       const error = repeatedError(message);
       if (error) {
@@ -113,14 +140,24 @@ export function SessionTranscript({
     const index = previousHistoryStart(messages, messages.length, historyTools.callIds);
     return { index, message: messages[index] };
   });
+  // The mounted window starts at or after the logical one so long histories can
+  // stay loaded without keeping every row's elements and DOM alive.
+  const [renderedStart, setRenderedStart] = useState(windowStart);
   let start = windowStart.index;
   // Appends keep the same start. Rehydrating or replacing a branch gets a fresh tail.
   if (messages[start] !== windowStart.message) {
     start = previousHistoryStart(messages, messages.length, historyTools.callIds);
     setWindowStart({ index: start, message: messages[start] });
   }
+  let first = renderedStart.index;
+  if (first < start || first > messages.length || messages[first] !== renderedStart.message) {
+    first = start;
+    setRenderedStart({ index: start, message: messages[start] });
+  }
   const earlierButton = useRef<HTMLButtonElement>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
   const prependAnchor = useRef<{ row: Element; top: number } | null>(null);
+  const expanding = useRef(false);
   const loadEarlier = useCallback(() => {
     if (start === 0 || prependAnchor.current) return;
     const scroller = viewport.current;
@@ -131,7 +168,50 @@ export function SessionTranscript({
     if (row) prependAnchor.current = { row, top: row.getBoundingClientRect().top };
     const index = previousHistoryStart(messages, start, historyTools.callIds);
     setWindowStart({ index, message: messages[index] });
+    // Pages loaded while the reader follows the bottom stay pruned; only a
+    // reader at the top needs the newly loaded page mounted right away.
+    if (scroller.scrollTop <= EXPAND_SCROLL_TOP) setRenderedStart({ index, message: messages[index] });
   }, [messages, start, historyTools.callIds, viewport, onPrepend]);
+
+  // Rows pruned below the window come back one page at a time; the existing
+  // prepend anchor keeps the row under the pointer in place.
+  const expandEarlier = useCallback(() => {
+    const scroller = viewport.current;
+    if (!scroller || expanding.current || scroller.scrollTop > EXPAND_SCROLL_TOP) return;
+    if (renderedStart.index <= start) return;
+    const index = Math.max(previousHistoryStart(messages, renderedStart.index, historyTools.callIds), start);
+    if (index >= renderedStart.index) return;
+    const anchor = transcriptRef.current?.firstElementChild;
+    if (anchor) prependAnchor.current = { row: anchor, top: anchor.getBoundingClientRect().top };
+    expanding.current = true;
+    onPrepend(scroller);
+    setRenderedStart({ index, message: messages[index] });
+    requestAnimationFrame(() => { expanding.current = false; });
+  }, [messages, start, renderedStart.index, historyTools.callIds, viewport, onPrepend]);
+
+  // A followed conversation keeps only the tail mounted. The follow scroll is
+  // what moves scrollTop, so prune from that scroll event, never from the
+  // pre-scroll distance of the commit that grew the transcript.
+  const pruneFollowing = useCallback(() => {
+    const scroller = viewport.current;
+    if (!scroller) return;
+    if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight >= 96) return;
+    const pruneTo = tailStart(messages, KEEP_MOUNTED_MESSAGES, historyTools.callIds);
+    if (pruneTo <= renderedStart.index) return;
+    if (visibleBetween(messages, renderedStart.index, pruneTo, historyTools.callIds) < MAX_MOUNTED_MESSAGES - KEEP_MOUNTED_MESSAGES) return;
+    setRenderedStart({ index: pruneTo, message: messages[pruneTo] });
+  }, [messages, renderedStart.index, historyTools.callIds, viewport]);
+
+  // The button sits directly above the mounted rows, so while pruned rows
+  // remain it must restore those first; only then does it load from disk.
+  const cueEarlier = useCallback(() => {
+    const scroller = viewport.current;
+    if (scroller && renderedStart.index > start && scroller.scrollTop <= EXPAND_SCROLL_TOP) {
+      expandEarlier();
+      return;
+    }
+    loadEarlier();
+  }, [expandEarlier, loadEarlier, renderedStart.index, start, viewport]);
 
   useLayoutEffect(() => {
     const anchor = prependAnchor.current;
@@ -140,18 +220,32 @@ export function SessionTranscript({
     if (scroller && anchor?.row.isConnected) {
       scroller.scrollTop += anchor.row.getBoundingClientRect().top - anchor.top;
     }
-  }, [start, viewport]);
+  }, [start, first, viewport]);
+
+  useEffect(() => {
+    const scroller = viewport.current;
+    if (!scroller) return;
+    const onScroll = () => { pruneFollowing(); expandEarlier(); };
+    // At the very top scrollTop cannot change, so the wheel itself must expand.
+    const onWheel = (event: WheelEvent) => { if (event.deltaY < 0) expandEarlier(); };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    scroller.addEventListener("wheel", onWheel, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      scroller.removeEventListener("wheel", onWheel);
+    };
+  }, [expandEarlier, pruneFollowing, viewport]);
 
   useEffect(() => {
     const button = earlierButton.current;
     const root = viewport.current;
     if (!button || !root) return;
     const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) loadEarlier();
+      if (entry.isIntersecting) cueEarlier();
     }, { root });
     observer.observe(button);
     return () => observer.disconnect();
-  }, [loadEarlier, viewport]);
+  }, [cueEarlier, viewport]);
 
   // Text-only stream updates leave the settled tool index and rows unchanged.
   const { results, callIds } = useMemo(() => indexTools(pending.map(({ message }) => message), historyTools), [pending, historyTools]);
@@ -159,9 +253,9 @@ export function SessionTranscript({
     && !pending.some((entry) => isAssistant(entry.message))
     && !Object.values(toolRuns).some((run) => run.status === "running");
   const repeatedErrors = useMemo(() => indexRepeatedErrors([
-    ...messages.slice(start),
+    ...messages.slice(first),
     ...pending.map(({ message }) => message),
-  ], retryProgress), [messages, pending, start, retryProgress]);
+  ], retryProgress), [messages, pending, first, retryProgress]);
 
   const renderMessage = useCallback((message: AgentMessage, index: number, streaming: boolean) => {
     const repetition = repeatedErrors.get(message);
@@ -205,11 +299,11 @@ export function SessionTranscript({
 
   const history = useMemo(() => {
     const rows = [];
-    for (let index = start; index < messages.length; index++) {
+    for (let index = first; index < messages.length; index++) {
       rows.push(renderMessage(messages[index], index, false));
     }
     return rows;
-  }, [messages, start, renderMessage]);
+  }, [messages, first, renderMessage]);
   // Keep one flat keyed list so settling a reply preserves its component state.
   const items = promptEcho || pending.length ? history.slice() : history;
   if (promptEcho) {
@@ -220,10 +314,10 @@ export function SessionTranscript({
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    <div ref={transcriptRef} className="flex flex-col gap-2">
       {start > 0 && (
         <Button ref={earlierButton} type="button" variant="ghost" size="sm"
-          className="self-center text-muted-foreground [overflow-anchor:none]" onClick={loadEarlier}>
+          className="self-center text-muted-foreground [overflow-anchor:none]" onClick={cueEarlier}>
           Load earlier messages
         </Button>
       )}

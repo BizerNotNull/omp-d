@@ -4,3 +4,6 @@
 
 ### Added
 - Connect to Oh My Pi workspaces over SSH while keeping local sessions running
+
+### Changed
+- Keep long conversations lightweight: only the tail of the transcript stays mounted while you follow along, and earlier messages return as you scroll up.

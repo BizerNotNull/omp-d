@@ -1990,7 +1990,7 @@ function publishRuntimes() {
     path || store.getState().remote || hasSessionActivity(store.getState())).map(([id, { store, path }]): OpenSession => {
     const state = store.getState();
     const sessionPath = state.session?.sessionFile ?? path;
-    const pathKey = sessionPathKey(sessionPath);
+    const pathKey = state.remote ? undefined : sessionPathKey(sessionPath);
     return {
       id,
       sessionId: state.session?.sessionId,
@@ -1998,15 +1998,19 @@ function publishRuntimes() {
       cwd: state.cwd,
       remote: state.remote,
       title: sessionTitle(state.session),
-      modifiedMs: Math.max(runtimeModifiedTimes.get(id) ?? 0,
-        (state.remote ? 0 : sessionListing?.sessions.find((session) => sessionPathKey(session.path) === pathKey)?.modifiedMs ?? 0)),
+      modifiedMs: Math.max(runtimeModifiedTimes.get(id) ?? 0, state.remote ? 0 :
+        sessionListing?.sessions.find((session) => sessionPathKey(session.path) === pathKey)?.modifiedMs ?? 0),
       busy: state.busy || Boolean(state.localExecution || state.session?.hasPendingAsyncWork),
       dialogs: state.dialogs.length,
       status: state.status,
     };
   });
-  publishActiveRuntime(activeRuntime.getState(), openSessions);
   const active = activeRuntime.getState();
+  publishActiveRuntime(active, openSessions);
+  persistActiveRuntime(active);
+}
+
+function persistActiveRuntime(active: AppState) {
   if (active.remote) {
     discardSpare();
     if (active.cwd && active.status === "ready" && !active.hydrating) {
@@ -2061,12 +2065,20 @@ function subscribeRuntime(runtime: RuntimeStore) {
 
 subscribeRuntime(activeRuntime);
 
-function selectRuntime(id: number) {
+function selectRuntime(id: number, added = false) {
   const entry = runtimes.get(id);
   if (!entry) return;
+  const previous = activeRuntime.getState();
   activeRuntime = entry.store;
-  publishRuntimes();
-  const state = activeRuntime.getState();
+  const state = entry.store.getState();
+  if (previous.remote && state.remote && !added) {
+    if (state === previous) return;
+    // Switching among open SSH sessions changes selection, not sidebar summaries.
+    publishActiveRuntime(state);
+    persistActiveRuntime(state);
+  } else {
+    publishRuntimes();
+  }
   document.title = `${sessionTitle(state.session)} — omp-d`;
   const navigation = useSessionNavigation.getState();
   if (state.status === "ready" && !navigation.switchingProject && !navigation.switchingWorktree && !navigation.sessionsLoading) void state.loadSessions();
@@ -2077,13 +2089,14 @@ function sameHost(left?: RemoteHost, right?: RemoteHost): boolean {
 }
 
 function findRuntimeBySession(path: string, remote?: RemoteHost) {
-  return [...runtimes.values()].find((entry) => {
+  const pathKey = remote ? path : sessionPathKey(path);
+  for (const entry of runtimes.values()) {
     const state = entry.store.getState();
-    if (!sameHost(state.remote, remote)) return false;
+    if (!sameHost(state.remote, remote)) continue;
     const savedPath = state.session?.sessionFile ?? entry.path;
-    return remote ? savedPath === path || state.session?.sessionId === path
-      : sessionPathKey(savedPath) === sessionPathKey(path);
-  });
+    if (remote ? savedPath === pathKey || state.session?.sessionId === pathKey
+      : sessionPathKey(savedPath) === pathKey) return entry;
+  }
 }
 
 function readLastRemote(): { remote: RemoteHost; cwd: string; path?: string } | undefined {
@@ -2131,7 +2144,7 @@ async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "d
   runtimes.set(id, { store, path });
   if (remote) store.setState({ cwd });
   subscribeRuntime(store);
-  selectRuntime(id);
+  selectRuntime(id, true);
   if (!spare) await store.getState().connect(cwd);
   if (!remote && activeRuntime === store && store.getState().status === "ready") prewarmRuntime(cwd, preferences);
   return store;

@@ -50,7 +50,7 @@ export function AppShell() {
   const switchingWorktree = useSessionNavigation((state) => state.switchingWorktree);
   const workspaceKey = sessionPathKey(cwd);
   const workspacePending = switchingWorktree ? sessionPathKey(switchingWorktree) !== workspaceKey : Boolean(switchingProject);
-  const inspectorCwd = remote ? undefined : switchingWorktree ?? (switchingProject ? undefined : cwd);
+  const inspectorCwd = remote ? cwd : switchingWorktree ?? (switchingProject ? undefined : cwd);
   const conversationLoading = workspacePending || hydrating || branching;
   const theme = useAppStore((state) => state.preferences.theme);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -73,10 +73,10 @@ export function AppShell() {
   const [gitPending, setGitPending] = useState(false);
   const gitRunning = useRef(false);
   const [gitAction, setGitAction] = useState<PendingGitAction>();
-  const inspector = useInspectorData(inspectorCwd, workspacePending, gitRevision);
+  const inspector = useInspectorData(inspectorCwd, workspacePending, gitRevision, remote);
   const inspectorWorkspace = sessionPathKey(inspectorCwd);
   const canAgentCommit = useAppStore(canCommitSession);
-  const gitDisabled = gitPending || workspacePending || !inspector.gitRoot;
+  const gitDisabled = Boolean(remote) || gitPending || workspacePending || !inspector.gitRoot;
   const action = gitAction?.workspace === inspectorWorkspace && gitAction?.runtime === activeRuntimeId ? gitAction : undefined;
   const [inspection, setInspection] = useState<{ runtime: number; workspace: string; session?: string; selection: InspectorSelection }>();
   let selection: InspectorSelection | undefined;
@@ -246,7 +246,7 @@ export function AppShell() {
       <div className={settingsOpen ? "hidden" : "flex h-full w-full flex-col bg-background text-foreground"}>
         {!settingsOpen && <WindowTitleBar
           onOpenSettings={openSettings}
-          actions={cwd && !remote && !modelsOpen && !conversationLoading && (
+          actions={cwd && !modelsOpen && !conversationLoading && (
             <Button variant="ghost" size="icon-sm"
               className={cn("size-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground", panelOpen && "bg-muted text-foreground")}
               onClick={() => panelOpen ? closePanel() : setPanelOpen(true)}
@@ -281,10 +281,10 @@ export function AppShell() {
               </Suspense>;
             })}
           </main>
-          {panelOpen && !remote && !modelsOpen && (
+          {panelOpen && !modelsOpen && (
             <RightPanel data={inspector} onInspect={inspect} onClose={closePanel}
               gitDisabled={gitDisabled} gitPending={gitPending} agentCommitDisabled={!canAgentCommit} onGitAction={requestGitAction}
-              planUsage={inspectorCwd && <PlanUsagePopover usage={usage} provider={inspector.session?.model?.provider} open={usageOpen} onOpenChange={setUsageOpen} />} />
+              planUsage={!remote && inspectorCwd && <PlanUsagePopover usage={usage} provider={inspector.session?.model?.provider} open={usageOpen} onOpenChange={setUsageOpen} />} />
           )}
         </div>}
         {cwd && <StatusBar terminalOpen={terminalVisible} onToggleTerminal={toggleTerminal} />}

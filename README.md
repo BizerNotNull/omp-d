@@ -60,8 +60,11 @@ the host. Search saved sessions in the SSH workspace sidebar, or use
 the last selected workspace and saved session.
 Reconnect starts a new process and restores the saved conversation, not a
 running turn or an existing TUI. **SSH terminal** opens a separate remote shell
-in the workspace using the same trusted SSH host. The Git inspector, file
-opening, and provider settings are not available for an SSH workspace.
+in the workspace, and the Inspector shows Git changes read from the host. Both
+use the same trusted SSH host. Git changes cannot be staged or committed over
+SSH; use the SSH terminal. File links in agent output open a read-only remote
+preview. Provider settings and local file opening stay unavailable for an SSH
+workspace.
 
 ## Build
 

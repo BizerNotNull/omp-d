@@ -297,6 +297,7 @@ let refreshing: Promise<void> | undefined;
 let refreshAgain = false;
 let refreshRequest = 0;
 let gitRefreshKey: string | undefined;
+let gitRefreshAt = 0;
 let conversationRevision = 0;
 let lastErrorTimestamp: number | undefined;
 let latestRetryProgress: RetryProgress | undefined;
@@ -517,6 +518,8 @@ const runtime = create<AppState>()((set, get) => ({
     };
     ++conversationRevision;
     attemptedDefaults = undefined;
+    gitRefreshKey = undefined;
+    gitRefreshAt = 0;
     pythonInterpreter = undefined;
     subagentRefresh = undefined;
     subagentSubscriptionGeneration = undefined;
@@ -812,14 +815,18 @@ const runtime = create<AppState>()((set, get) => ({
 
   refreshGitStatus: async () => {
     const { cwd, status } = get();
-    if (remote || !cwd || status !== "ready") return;
+    if (!cwd || status !== "ready") return;
+    // A remote status opens an SSH connection; repeated prompt-time refreshes
+    // reuse the recent answer instead of reconnecting each time.
+    if (remote && Date.now() - gitRefreshAt < 3000) return;
     const ticket = connectTicket;
-    const key = `${ticket}:${cwd}`;
+    const key = `${ticket}:${cwd}:${remote?.destination ?? ""}`;
     if (gitRefreshKey === key) return;
     gitRefreshKey = key;
     try {
-      const gitStatus = await invoke<GitStatus | null>("git_status", { cwd });
+      const gitStatus = await invoke<GitStatus | null>("git_status", { cwd, remote });
       if (ticket === connectTicket && get().cwd === cwd && get().status === "ready") {
+        gitRefreshAt = Date.now();
         set({ gitStatus, gitStatusError: undefined });
         if (activeRuntime === runtime) {
           const navigation = useSessionNavigation.getState();

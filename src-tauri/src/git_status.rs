@@ -130,7 +130,7 @@ pub async fn status(cwd: String) -> Result<Option<GitStatus>, String> {
         .map(|value| value.map(|value| value.status.clone()))
 }
 
-fn parse_status(bytes: &[u8]) -> Result<(GitStatus, bool), String> {
+pub(crate) fn parse_status(bytes: &[u8]) -> Result<(GitStatus, bool), String> {
     let mut status = GitStatus::default();
     let mut head = None;
     let mut oid = None;
@@ -452,7 +452,7 @@ async fn enrich_changes(snapshot: &Snapshot) -> Result<GitChanges, String> {
     Ok(GitChanges { root, files })
 }
 
-fn parse_tracked_changes(mut bytes: &[u8]) -> Result<BTreeMap<String, GitChangedFile>, String> {
+pub(crate) fn parse_tracked_changes(mut bytes: &[u8]) -> Result<BTreeMap<String, GitChangedFile>, String> {
     fn record<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], String> {
         let end = bytes.iter().position(|byte| *byte == 0).ok_or("Incomplete Git diff record")?;
         let value = &bytes[..end];

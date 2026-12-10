@@ -54,6 +54,18 @@ pub fn terminal(destination: &str, cwd: &str) -> Result<(Vec<String>, String), S
     Ok((args, script))
 }
 
+/// A non-interactive remote command for the already validated host and workspace.
+/// Arguments are quoted individually; the remote login shell never parses them.
+pub fn command(destination: &str, cwd: &str, command: &[String]) -> Result<(Vec<String>, String), String> {
+    let args = connection_args(destination, cwd, false)?;
+    if command.is_empty() {
+        return Err("A remote command is required.".into());
+    }
+    let command = command.iter().map(|arg| quote(arg)).collect::<Vec<_>>().join(" ");
+    let script = format!("CDPATH= cd -P {} || exit; exec {command}", quote(cwd));
+    Ok((args, script))
+}
+
 fn quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\"'\"'"))
 }

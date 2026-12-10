@@ -55,8 +55,9 @@ unknown host keys or prompt for passwords. It starts a separate remote `omp`
 process for each session and uses its remote credentials and configuration.
 
 Local and SSH sessions can run at the same time. Remote session files stay on
-the host. Use `/resume <session ID or absolute path>` to open an existing remote
-session; the app remembers the last selected workspace and saved session.
+the host. Search saved sessions in the SSH workspace sidebar, or use
+`/resume <session ID or absolute path>` to open one directly. The app remembers
+the last selected workspace and saved session.
 Reconnect starts a new process and restores the saved conversation, not a
 running turn or an existing TUI. The local Git inspector, embedded terminal,
 file opening, and provider settings are not available for an SSH workspace.

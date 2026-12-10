@@ -69,7 +69,7 @@ export function ProjectSelector({ onOpenRemote }: { onOpenRemote: () => void }) 
       </div>
       <button type="button" className="flex items-center gap-2 border-t border-border px-2 pt-3 pb-1 text-left text-xs hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => { setOpen(false); void openProject(); }}><FolderPlus aria-hidden="true" className="size-4" />Open project folder…</button>
       <button type="button" className="px-2 py-1 text-left text-xs hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => { setOpen(false); onOpenRemote(); }}>Connect over SSH…</button>
-      {!remote && openSessions.some((session) => session.remote) && <div className="max-h-36 overflow-y-auto border-t">
+      {openSessions.some((session) => session.remote) && <div className="max-h-36 overflow-y-auto border-t">
         <div className="px-2 pt-2 text-[10px] text-muted-foreground">SSH sessions</div>
         {openSessions.filter((session) => session.remote).map((session) => <button key={session.id} type="button" className={cn(pickerRowClass, "py-1.5")} title={session.cwd} onClick={() => { setOpen(false); selectRuntime(session.id); }}>
           <span className="min-w-0 flex-1"><span className="block truncate">{session.title}</span><span className={cn("block truncate", pickerDetailClass)}>{session.remote?.destination}:{session.cwd}</span></span>

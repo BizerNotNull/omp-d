@@ -7,6 +7,7 @@ let generation = 0;
 let acknowledgePrompt: (() => void) | undefined;
 const launches: Array<{ cwd: string; remote?: { destination: string }; extraArgs?: string[] }> = [];
 const heldStarts = new Map<string, (owner: number) => Promise<void>>();
+let holdHistory: (() => Promise<void>) | undefined;
 const remoteOwners = new Map<number, string>();
 let finishImageDrop: ((images: ({ mimeType: string; data: string } | null)[]) => void) | undefined;
 const restoredPaths = new Map<number, string>();
@@ -70,6 +71,22 @@ mock.module("@tauri-apps/api/core", () => ({
     switch (command.type) {
       case "prompt":
         if (!command.id.startsWith("ompd-workspace-")) { acknowledgePrompt = () => respond({ agentInvoked: true }); return; }
+        if (command.id.startsWith("ompd-workspace-history-")) {
+          const [, , ticket, encoded] = String(command.message).split(" ");
+          const { query, cursor } = JSON.parse(decodeURIComponent(encoded));
+          const destination = remoteOwners.get(owner);
+          const hold = holdHistory;
+          if (hold) await hold();
+          frame(owner, { type: "extension_ui_request", method: "setStatus",
+            statusKey: `ompd:session-history:${ticket}`,
+            statusText: JSON.stringify(query === "malformed" ? { sessions: [null] } : { sessions: [{
+              sessionId: "shared", path: "/sessions/shared.jsonl", cwd: "/work",
+              title: `${destination}: ${query}`, size: 100, modifiedMs: cursor?.modifiedMs ?? 1000,
+            }] }),
+          });
+          respond({ agentInvoked: false });
+          return;
+        }
         break;
       case "switch_session":
         restoredPaths.set(owner, String(command.sessionPath ?? `/sessions/${command.sessionId}.jsonl`));
@@ -396,5 +413,38 @@ test("simultaneous SSH starts replay early events only for the returned generati
     second.release.resolve();
     heldStarts.clear();
     await Promise.all([alpha.dispose(), beta.dispose()]);
+  }
+});
+
+test("SSH history replies follow their originating runtime when another host is selected", async () => {
+  const get = useAppStore.getState;
+  const original = get().activeRuntimeId;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await get().openRemote({ destination: "history-alpha" }, "/work");
+  const alpha = get();
+  holdHistory = () => { entered.resolve(); return release.promise; };
+  try {
+    const query = "Build + 部署";
+    const pending = alpha.listRemoteSessions(query, { path: "/sessions/older.jsonl", modifiedMs: 70 });
+    await entered.promise;
+    holdHistory = undefined;
+    await get().openRemote({ destination: "history-beta" }, "/work");
+    const beta = get();
+    try {
+      expect((await beta.listRemoteSessions(query)).sessions[0]).toMatchObject({ title: `history-beta: ${query}`, modifiedMs: 1000 });
+      await expect(beta.listRemoteSessions("malformed")).rejects.toThrow("invalid session history");
+      release.resolve();
+      expect((await pending).sessions[0]).toMatchObject({ title: `history-alpha: ${query}`, modifiedMs: 70 });
+      expect(get().activeRuntimeId).toBe(beta.activeRuntimeId);
+    } finally {
+      await beta.disconnect();
+    }
+  } finally {
+    holdHistory = undefined;
+    release.resolve();
+    get().selectRuntime(alpha.activeRuntimeId);
+    await alpha.disconnect();
+    get().selectRuntime(original);
   }
 });

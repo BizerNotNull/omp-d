@@ -18,11 +18,13 @@ import type {
   Model,
   NavigateTreeResult,
   RemoteHost,
+  RemoteSessionPage,
   PromptResultFrame,
   RpcCommand,
   RpcFrame,
   RpcSessionState,
   SessionStats,
+  SessionCursor,
   SessionListing,
   SessionTree,
   SessionEntries,
@@ -225,6 +227,7 @@ interface AppState {
   forkMessage: (entryId: string, text: string) => Promise<boolean>;
   switchBranch: (entryId: string) => Promise<boolean>;
   loadSessions: () => Promise<void>;
+  listRemoteSessions: (query: string, cursor?: SessionCursor) => Promise<RemoteSessionPage>;
 
   prompt: (behavior?: "followUp", command?: "/commit") => Promise<void>;
   abort: () => Promise<void>;
@@ -301,6 +304,8 @@ let promptSequence = 0;
 let treeRequest = 0;
 let treeWarningGeneration: number | undefined;
 let workspaceQuerySeq = 0;
+let remoteHistorySequence = 0;
+const remoteHistoryReplies = new Map<string, { text?: string }>();
 let planReviewSequence = 0;
 let subagentSubscriptionGeneration: number | undefined;
 let subagentRefresh: Promise<void> | undefined;
@@ -895,6 +900,42 @@ const runtime = create<AppState>()((set, get) => ({
   loadSessions: async () => {
     if (remote || activeRuntime !== runtime) return;
     await useSessionNavigation.getState().refresh();
+  },
+
+  listRemoteSessions: async (query, cursor) => {
+    const { cwd, status } = get();
+    if (!remote || status !== "ready") throw new Error("Connect to the SSH host to load sessions.");
+    const generation = omp.generation;
+    const ticket = String(++remoteHistorySequence);
+    const reply: { text?: string } = {};
+    remoteHistoryReplies.set(ticket, reply);
+    try {
+      const args = encodeURIComponent(JSON.stringify({ query: query.slice(0, 200), cursor }));
+      await omp.send({
+        type: "prompt",
+        id: `ompd-workspace-history-${ticket}`,
+        message: `/ompd-workspace history ${ticket} ${args}`,
+      }, { timeoutMs: 15_000 });
+      if (generation !== omp.generation || cwd !== get().cwd || get().status !== "ready") {
+        throw new Error("SSH workspace changed while loading sessions.");
+      }
+      if (!reply.text) throw new Error("The SSH agent did not return session history.");
+      const page: unknown = JSON.parse(reply.text);
+      if (isRecord(page) && typeof page.error === "string") throw new Error(page.error);
+      if (!isRecord(page) || !Array.isArray(page.sessions) || page.sessions.some((row: unknown) =>
+        !isRecord(row) || typeof row.path !== "string" || !row.path.startsWith("/") ||
+        typeof row.cwd !== "string" || !row.cwd.startsWith("/") || typeof row.sessionId !== "string" ||
+        !Number.isFinite(row.modifiedMs) || !Number.isFinite(row.size) ||
+        (row.title != null && typeof row.title !== "string") ||
+        (row.preview != null && typeof row.preview !== "string")) ||
+        (page.nextCursor !== undefined && (!isRecord(page.nextCursor) ||
+          typeof page.nextCursor.path !== "string" || !Number.isFinite(page.nextCursor.modifiedMs)))) {
+        throw new Error("The SSH agent returned invalid session history.");
+      }
+      return { sessions: page.sessions, nextCursor: page.nextCursor as SessionCursor | undefined };
+    } finally {
+      remoteHistoryReplies.delete(ticket);
+    }
   },
 
   closeBtw: () => set({ btwView: undefined }),
@@ -1767,6 +1808,11 @@ function handleExtensionRequest(request: ExtensionUIRequest, set: SetState, get:
       return;
     }
     case "setStatus": {
+      if (request.statusKey.startsWith("ompd:session-history:")) {
+        const reply = remoteHistoryReplies.get(request.statusKey.slice("ompd:session-history:".length));
+        if (reply) reply.text = request.statusText;
+        return;
+      }
       if (request.statusKey === "ompd:python") {
         pythonInterpreter = request.statusText;
         return;

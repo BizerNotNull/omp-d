@@ -208,7 +208,7 @@ export function AppShell() {
     const app = useAppStore.getState();
     if (app.remote) {
       if (query) void app.switchSession(query);
-      else app.notify("info", "Use /resume <session ID or absolute path> on the SSH host.");
+      else sessionSearchRef.current?.focus();
       return;
     }
     const path = sessionPathKey(query);

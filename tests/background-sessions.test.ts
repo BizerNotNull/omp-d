@@ -6,6 +6,7 @@ const stopped: number[] = [];
 let generation = 0;
 let acknowledgePrompt: (() => void) | undefined;
 const launches: Array<{ cwd: string; remote?: { destination: string }; extraArgs?: string[] }> = [];
+const heldStarts = new Map<string, (owner: number) => Promise<void>>();
 const remoteOwners = new Map<number, string>();
 let finishImageDrop: ((images: ({ mimeType: string; data: string } | null)[]) => void) | undefined;
 const restoredPaths = new Map<number, string>();
@@ -49,6 +50,8 @@ mock.module("@tauri-apps/api/core", () => ({
       // Exercise ready-before-invoke resolution for simultaneous clients.
       frame(owner, { type: "ready", protocolVersion: 1 });
       modelSettings.set(owner, { model: { provider: "test", id: "original" }, thinkingLevel: "low" });
+      const hold = args.options.remote && heldStarts.get(args.options.remote.destination);
+      if (hold) await hold(owner);
       return { generation: owner, pid: owner, cwd: args.options.cwd, program: "omp", args: [] };
     }
     if (name === "stop_agent") { stopped.push(args.generation); return; }
@@ -101,6 +104,7 @@ mock.module("@tauri-apps/api/core", () => ({
 
 // Load after installing the transport mocks; a static import runs too early.
 const { useAppStore } = await import("../src/lib/omp/store");
+const { OmpClient } = await import("../src/lib/omp/client");
 
 test("switching retains background execution, drafts, dialogs and command ownership", async () => {
   await useAppStore.getState().bootstrap();
@@ -346,4 +350,51 @@ test("SSH hosts isolate identical paths, resume remotely and never inherit local
   }
   expect(get().remote).toBeUndefined();
   expect(storage.get("ompd:lastRemote")).toBeUndefined();
+});
+
+test("simultaneous SSH starts replay early events only for the returned generation", async () => {
+  const alpha = new OmpClient();
+  const beta = new OmpClient();
+  const events = (client: InstanceType<typeof OmpClient>) => {
+    const seen: string[] = [];
+    client.on((event) => {
+      if (event.type === "stderr") seen.push(event.line);
+    });
+    return seen;
+  };
+  const alphaEvents = events(alpha);
+  const betaEvents = events(beta);
+  const hold = (destination: string) => {
+    const entered = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    heldStarts.set(destination, (owner) => {
+      entered.resolve(owner);
+      return release.promise;
+    });
+    return { entered, release };
+  };
+  const first = hold("held-alpha");
+  const second = hold("held-beta");
+  try {
+    const startingAlpha = alpha.start(1, { cwd: "/work", remote: { destination: "held-alpha" } });
+    const startingBeta = beta.start(1, { cwd: "/work", remote: { destination: "held-beta" } });
+    const [a, b] = await Promise.all([first.entered.promise, second.entered.promise]);
+    emit("omp://stderr", { generation: b, line: "beta early" });
+    emit("omp://stderr", { generation: a, line: "alpha early" });
+    second.release.resolve();
+    await startingBeta;
+    emit("omp://stderr", { generation: b, line: "beta running" });
+    first.release.resolve();
+    await startingAlpha;
+    await beta.stop();
+    emit("omp://stderr", { generation: b, line: "beta stopped" });
+    emit("omp://stderr", { generation: a, line: "alpha running" });
+    expect(alphaEvents).toEqual(["alpha early", "alpha running"]);
+    expect(betaEvents).toEqual(["beta early", "beta running"]);
+  } finally {
+    first.release.resolve();
+    second.release.resolve();
+    heldStarts.clear();
+    await Promise.all([alpha.dispose(), beta.dispose()]);
+  }
 });

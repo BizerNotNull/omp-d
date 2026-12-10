@@ -35,9 +35,10 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
   const session = useAppStore((state) => state.session);
   const status = useAppStore((state) => state.status);
   const cwd = useAppStore((state) => state.cwd);
+  const remote = useAppStore((state) => state.remote);
   const binary = useAppStore((state) => state.preferences.binary);
   const extraArgs = useAppStore((state) => state.preferences.extraArgs);
-  const defaults = useAppStore((state) => state.preferences.modelDefaults);
+  const defaults = useAppStore((state) => state.remote ? undefined : state.preferences.modelDefaults);
   const current = session?.model;
   const savedModel = defaults?.model;
   const selectedKey = savedModel ? modelKey(savedModel) : current && modelKey(current);
@@ -55,7 +56,7 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const listId = useId();
-  const options = useMemo(() => settingsOpened && cwd ? { cwd, binary: binary.trim() || "omp", extraArgs: splitExtraArgs(extraArgs) } : undefined, [settingsOpened, cwd, binary, extraArgs]);
+  const options = useMemo(() => !remote && settingsOpened && cwd ? { cwd, binary: binary.trim() || "omp", extraArgs: splitExtraArgs(extraArgs) } : undefined, [remote, settingsOpened, cwd, binary, extraArgs]);
   const settings = useModelSettings(options);
   const hasLaunchOverlay = options?.extraArgs.some((arg) => arg === "--config" || arg.startsWith("--config="));
   const switchingDisabled = status !== "ready" || Boolean(changing);
@@ -202,20 +203,20 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
             </Button>
             <h1 id="model-page-title" className="text-sm font-medium">Models</h1>
           </div>
-          <nav aria-label="Model workspace" className="col-span-full row-start-2 flex min-w-0 gap-2 overflow-x-auto md:col-span-1 md:col-start-2 md:row-start-1">
+          {!remote && <nav aria-label="Model workspace" className="col-span-full row-start-2 flex min-w-0 gap-2 overflow-x-auto md:col-span-1 md:col-start-2 md:row-start-1">
             {views.map(([value, label]) => <button key={value} type="button" aria-current={view === value ? "page" : undefined}
               disabled={settings.busy || Boolean(changing)} onClick={() => { setView(value); if (value !== "models") setSettingsOpened(true); }}
               className={cn("shrink-0 border-b-2 px-1.5 py-2.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:py-3.5",
                 value === view ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>{label}</button>)}
-          </nav>
+          </nav>}
           {view === "models" && <div className="col-start-2 row-start-1 flex min-w-0 items-center justify-end gap-2 md:col-start-3 md:max-w-xs">
             <div className="min-w-0 text-right">
               <p className="text-xs text-muted-foreground">{savedModel ? "Global model" : "Current model"}</p>
               <p className="truncate text-xs font-medium" title={selectedKey}>{modelLabel(selectedModel)}</p>
             </div>
             <label className="flex shrink-0 flex-col gap-0.5 text-xs text-muted-foreground md:flex-row md:items-center md:gap-2">
-              Global thinking
-              <select aria-label="Global thinking level" className={cn(fieldClass, "h-7 max-w-28 px-1.5 text-xs capitalize text-foreground sm:h-8 sm:text-sm")} disabled={switchingDisabled || !levels.length} value={thinking} onChange={(event) => void changeThinking(event.target.value)}>
+              {remote ? "Thinking level" : "Global thinking"}
+              <select aria-label={remote ? "Thinking level" : "Global thinking level"} className={cn(fieldClass, "h-7 max-w-28 px-1.5 text-xs capitalize text-foreground sm:h-8 sm:text-sm")} disabled={switchingDisabled || !levels.length} value={thinking} onChange={(event) => void changeThinking(event.target.value)}>
                 {!levels.includes(thinking) && <option value={thinking} disabled>{thinking || "Unavailable"}</option>}
                 {levels.map((level) => <option key={level} value={level}>{level}</option>)}
               </select>
@@ -269,7 +270,7 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
           {status !== "ready" && <p role="status" className="mx-3 mt-2 text-xs text-muted-foreground">Connect to the agent to change models.</p>}
           {needsSetup && <div className="mx-3 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 px-2 py-1.5 text-xs">
             <p className="min-w-0 break-words text-muted-foreground"><strong className="font-medium text-foreground">{provider}</strong> requires sign-in or configuration.</p>
-            <Button variant="outline" size="sm" onClick={() => onLoginRequest(provider)}>Provider sign-in <ArrowUpRight aria-hidden="true" className="size-3.5" /></Button>
+            {!remote && <Button variant="outline" size="sm" onClick={() => onLoginRequest(provider)}>Provider sign-in <ArrowUpRight aria-hidden="true" className="size-3.5" /></Button>}
           </div>}
           <div className="mt-1 flex min-h-0 flex-1 flex-col">
             <div className="flex min-h-7 shrink-0 items-center justify-between gap-2 border-b px-3">

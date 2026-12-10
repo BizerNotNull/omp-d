@@ -5,6 +5,7 @@ import { formatCost } from "@/lib/omp/format";
 
 export function StatusBar({ terminalOpen, onToggleTerminal }: { terminalOpen: boolean; onToggleTerminal: () => void }) {
   const status = useAppStore((state) => state.status);
+  const remote = useAppStore((state) => state.remote);
   const busy = useAppStore((state) => state.busy);
   const session = useAppStore((state) => state.session);
   const stats = useAppStore((state) => state.stats);
@@ -62,7 +63,7 @@ export function StatusBar({ terminalOpen, onToggleTerminal }: { terminalOpen: bo
       )}
 
       <span className="ml-auto flex items-center gap-3">
-        <button
+        {!remote && <button
           type="button"
           className={cn("flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent hover:text-foreground", terminalOpen && "bg-accent text-foreground")}
           onClick={onToggleTerminal}
@@ -70,7 +71,7 @@ export function StatusBar({ terminalOpen, onToggleTerminal }: { terminalOpen: bo
           title="Toggle terminal (Ctrl+` / Cmd+`)"
         >
           <Terminal className="size-3" /> Terminal
-        </button>
+        </button>}
         {session?.sessionId && (
           <span className="hidden font-mono text-[9px] text-muted-foreground/60 md:inline">
             {session.sessionId.slice(0, 10)}

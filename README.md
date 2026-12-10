@@ -40,6 +40,27 @@ the app updates workspace data in place. Restart the development app after
 source changes. Use `bunx tauri dev` to opt into both watchers, or `bun run dev`
 for frontend-only hot reload.
 
+### Remote workspaces
+
+Choose **Connect over SSH** on the welcome screen or from the project selector.
+Enter `user@host` or an SSH config alias and the workspace's absolute path on
+the remote machine. For a custom port or jump host, use an alias in `~/.ssh/config`.
+If `omp` is not on the remote account's non-interactive `PATH`, enter its
+absolute executable path.
+
+The desktop needs `ssh` on `PATH`. The remote host needs a POSIX-compatible
+login shell and an installed, configured `omp`. Verify the host key and set up
+non-interactive key authentication with `ssh` first; the app does not accept
+unknown host keys or prompt for passwords. It starts a separate remote `omp`
+process for each session and uses its remote credentials and configuration.
+
+Local and SSH sessions can run at the same time. Remote session files stay on
+the host. Use `/resume <session ID or absolute path>` to open an existing remote
+session; the app remembers the last selected workspace and saved session.
+Reconnect starts a new process and restores the saved conversation, not a
+running turn or an existing TUI. The local Git inspector, embedded terminal,
+file opening, and provider settings are not available for an SSH workspace.
+
 ## Build
 
 ```bash

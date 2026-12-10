@@ -2,7 +2,7 @@ import { AlertTriangle, FolderOpen, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/lib/omp/store";
 
-export function Welcome() {
+export function Welcome({ onOpenRemote }: { onOpenRemote: () => void }) {
   const status = useAppStore((state) => state.status);
   const error = useAppStore((state) => state.error);
   const cwd = useAppStore((state) => state.cwd);
@@ -43,11 +43,12 @@ export function Welcome() {
             </div>
           </div>
         ) : (
-          <div className="flex justify-center py-6">
+          <div className="flex flex-wrap justify-center gap-2 py-6">
             <Button className="gap-2" onClick={() => void openProjectDialog()}>
               <FolderOpen className="size-4" />
               Choose project folder
             </Button>
+            <Button variant="outline" onClick={onOpenRemote}>Connect over SSH</Button>
           </div>
         )}
       </div>

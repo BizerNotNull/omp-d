@@ -17,6 +17,7 @@ import { Toasts } from "./Toasts";
 import { ModelPicker } from "./ModelPicker";
 import { ProviderLogin } from "./ProviderLogin";
 import { SettingsPage } from "./SettingsPage";
+import { RemoteWorkspaceDialog } from "./RemoteWorkspaceDialog";
 import { catalogCacheKey, invalidateCatalog, splitExtraArgs } from "@/lib/omp/model-catalog";
 import { usePlanUsage } from "@/lib/omp/plan-usage";
 import { canCommitSession, useAppStore } from "@/lib/omp/store";
@@ -39,6 +40,7 @@ interface PendingGitAction {
 export function AppShell() {
   const bootstrap = useAppStore((state) => state.bootstrap);
   const cwd = useAppStore((state) => state.cwd);
+  const remote = useAppStore((state) => state.remote);
   const activeRuntimeId = useAppStore((state) => state.activeRuntimeId);
   const hydrating = useAppStore((state) => state.hydrating);
   const branching = useAppStore((state) => state.branching);
@@ -46,10 +48,11 @@ export function AppShell() {
   const switchingWorktree = useSessionNavigation((state) => state.switchingWorktree);
   const workspaceKey = sessionPathKey(cwd);
   const workspacePending = switchingWorktree ? sessionPathKey(switchingWorktree) !== workspaceKey : Boolean(switchingProject);
-  const inspectorCwd = switchingWorktree ?? (switchingProject ? undefined : cwd);
+  const inspectorCwd = remote ? undefined : switchingWorktree ?? (switchingProject ? undefined : cwd);
   const conversationLoading = workspacePending || hydrating || branching;
   const theme = useAppStore((state) => state.preferences.theme);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [remoteDialog, setRemoteDialog] = useState(false);
   const sessionSearchRef = useRef<HTMLInputElement>(null);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [loginProvider, setLoginProvider] = useState<string>();
@@ -60,7 +63,7 @@ export function AppShell() {
   const usage = usePlanUsage(inspectorCwd, preferences.binary, preferences.extraArgs, authRevision, usageOpen);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [terminalWorkspace, setTerminalWorkspace] = useState<string>();
-  const terminalVisible = terminalOpen && terminalWorkspace === cwd;
+  const terminalVisible = !remote && terminalOpen && terminalWorkspace === cwd;
   const [gitRevision, setGitRevision] = useState(0);
   const [gitPending, setGitPending] = useState(false);
   const gitRunning = useRef(false);
@@ -144,7 +147,7 @@ export function AppShell() {
   }
 
   function toggleTerminal() {
-    if (!cwd) return;
+    if (!cwd || remote) return;
     if (conversationLoading) return;
     setTerminalWorkspace(cwd);
     setTerminalOpen(!terminalVisible);
@@ -171,7 +174,7 @@ export function AppShell() {
         openSettings();
       } else if (!settingsOpen && (event.ctrlKey || event.metaKey) && event.code === "Backquote" && !event.altKey) {
         event.preventDefault();
-        if (cwd && !conversationLoading) {
+        if (cwd && !remote && !conversationLoading) {
           setTerminalWorkspace(cwd);
           setTerminalOpen((open) => terminalWorkspace !== cwd || !open);
         }
@@ -179,7 +182,7 @@ export function AppShell() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cwd, terminalWorkspace, conversationLoading, openSettings, settingsOpen]);
+  }, [cwd, remote, terminalWorkspace, conversationLoading, openSettings, settingsOpen]);
 
   function closePanel() {
     setUsageOpen(false);
@@ -187,6 +190,10 @@ export function AppShell() {
   }
 
   function openUsage() {
+    if (remote) {
+      useAppStore.getState().notify("info", "Provider usage is unavailable over SSH.");
+      return;
+    }
     setPanelOpen(true);
     setUsageOpen(true);
     void usage.refresh(true);
@@ -199,9 +206,14 @@ export function AppShell() {
 
   function resumeSession(query: string) {
     const app = useAppStore.getState();
+    if (app.remote) {
+      if (query) void app.switchSession(query);
+      else app.notify("info", "Use /resume <session ID or absolute path> on the SSH host.");
+      return;
+    }
     const path = sessionPathKey(query);
     const open = query && app.openSessions.find((session) =>
-      session.sessionId === query || sessionPathKey(session.path) === path);
+      !session.remote && (session.sessionId === query || sessionPathKey(session.path) === path));
     if (open) {
       app.selectRuntime(open.id);
       return;
@@ -230,7 +242,7 @@ export function AppShell() {
       <div className={settingsOpen ? "hidden" : "flex h-full w-full flex-col bg-background text-foreground"}>
         {!settingsOpen && <WindowTitleBar
           onOpenSettings={openSettings}
-          actions={cwd && !modelsOpen && !conversationLoading && (
+          actions={cwd && !remote && !modelsOpen && !conversationLoading && (
             <Button variant="ghost" size="icon-sm"
               className={cn("size-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground", panelOpen && "bg-muted text-foreground")}
               onClick={() => panelOpen ? closePanel() : setPanelOpen(true)}
@@ -242,25 +254,25 @@ export function AppShell() {
             </Button>
           )}
         />}
-        {!cwd && <Welcome />}
+        {!cwd && <Welcome onOpenRemote={() => setRemoteDialog(true)} />}
         {cwd && <div className="relative flex min-h-0 flex-1">
-          {!modelsOpen && <Sidebar searchRef={sessionSearchRef} />}
+          {!modelsOpen && <Sidebar searchRef={sessionSearchRef} onOpenRemote={() => setRemoteDialog(true)} />}
           <main className="relative flex min-w-0 flex-1 flex-col">
             {modelsOpen && <div className={loginProvider ? "hidden" : "flex min-h-0 flex-1 flex-col"}><ModelPicker active={!settingsOpen && !loginProvider} onClose={() => setModelsOpen(false)} onLoginRequest={setLoginProvider} /></div>}
-            {modelsOpen && loginProvider && <ProviderLogin key={`${cwd}:${loginProvider}`} provider={loginProvider} options={{ cwd, binary: preferences.binary.trim() || "omp", extraArgs: splitExtraArgs(preferences.extraArgs) }} onBack={() => setLoginProvider(undefined)} onSuccess={completeLogin} />}
+            {modelsOpen && loginProvider && !remote && <ProviderLogin key={`${cwd}:${loginProvider}`} provider={loginProvider} options={{ cwd, binary: preferences.binary.trim() || "omp", extraArgs: splitExtraArgs(preferences.extraArgs) }} onBack={() => setLoginProvider(undefined)} onSuccess={completeLogin} />}
             {!modelsOpen && conversationLoading && !selection && <div role="status" className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-4 animate-spin motion-reduce:animate-none" />{branching ? "Loading conversation branch…" : "Loading conversation…"}</div>}
             {!modelsOpen && selection && <InspectorDetail selection={selection} data={inspector} onSelect={inspect} onClose={() => setInspection(undefined)} gitDisabled={gitDisabled} onGitAction={requestGitAction} />}
             <div className={modelsOpen || selection || conversationLoading ? "hidden" : "@container flex min-h-0 flex-1 flex-col overflow-hidden"}>
               <ChatView key={`chat-${activeRuntimeId}`} />
               <Composer key={`composer-${activeRuntimeId}`} active={!modelsOpen && !settingsOpen && !selection && !conversationLoading} onOpenModels={openModels} onOpenSettings={openSettings} onOpenUsage={openUsage} onResume={resumeSession} />
             </div>
-            {terminalWorkspace === cwd && (
+            {terminalWorkspace && (remote || terminalWorkspace === cwd) && (
               <Suspense fallback={terminalVisible && !settingsOpen && !conversationLoading ? <div role="status" className="flex items-center gap-2 border-t p-3 text-xs text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />Loading terminal…</div> : null}>
-                <TerminalPanel key={cwd} cwd={cwd} open={terminalVisible && !settingsOpen && !modelsOpen && !conversationLoading} onHide={() => setTerminalOpen(false)} />
+                <TerminalPanel key={terminalWorkspace} cwd={terminalWorkspace} open={terminalVisible && !settingsOpen && !modelsOpen && !conversationLoading} onHide={() => setTerminalOpen(false)} />
               </Suspense>
             )}
           </main>
-          {panelOpen && !modelsOpen && (
+          {panelOpen && !remote && !modelsOpen && (
             <RightPanel data={inspector} onInspect={inspect} onClose={closePanel}
               gitDisabled={gitDisabled} gitPending={gitPending} agentCommitDisabled={!canAgentCommit} onGitAction={requestGitAction}
               planUsage={inspectorCwd && <PlanUsagePopover usage={usage} provider={inspector.session?.model?.provider} open={usageOpen} onOpenChange={setUsageOpen} />} />
@@ -271,6 +283,7 @@ export function AppShell() {
       {action && !settingsOpen && !modelsOpen && !workspacePending && <GitActionDialog
         cwd={action.cwd} request={action.request} onClose={() => setGitAction(undefined)}
         onSubmit={(operation) => { void runGitAction(action, operation); }} />}
+      {remoteDialog && <RemoteWorkspaceDialog onClose={() => setRemoteDialog(false)} />}
       <Toasts />
     </TooltipProvider>
   );

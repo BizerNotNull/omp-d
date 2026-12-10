@@ -22,6 +22,7 @@ pub struct StartOptions {
     pub model: Option<String>,
     pub binary: Option<String>,
     pub extra_args: Option<Vec<String>>,
+    pub remote: Option<crate::ssh::RemoteHost>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,7 +39,7 @@ pub struct AgentHandle {
     pub child: Arc<Mutex<Child>>,
     pub stdin: Option<ChildStdin>,
     pub pid: u32,
-    _workspace_extension: WorkspaceExtension,
+    _workspace_extension: Option<WorkspaceExtension>,
 }
 
 #[derive(Default)]
@@ -106,51 +107,37 @@ pub async fn start(
         return Err("Agent renderer is no longer active".into());
     }
 
-    let canonical = std::fs::canonicalize(&options.cwd)
-        .map_err(|e| format!("Cannot open {}: {e}", options.cwd))?;
-    if !canonical.is_dir() {
-        return Err(format!("Not a directory: {}", options.cwd));
-    }
-    let cwd = plain_path(&canonical);
-
-    let program = options
-        .binary
-        .filter(|b| !b.trim().is_empty())
-        .unwrap_or_else(|| "omp".to_string());
-
-    let mut args: Vec<String> = vec![
-        "--mode".into(),
-        "rpc-ui".into(),
-        "--cwd".into(),
-        cwd.clone(),
-    ];
-    if let Some(model) = options
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-    {
-        args.push("--model".into());
-        args.push(model.to_string());
-    }
-    for arg in options.extra_args.unwrap_or_default() {
-        if !arg.trim().is_empty() {
-            args.push(arg);
+    let (mut command, program, args, cwd, workspace_extension) = if let Some(remote) = options.remote {
+        let (args, script) = crate::ssh::launch(&remote, &options.cwd)?;
+        let program = "ssh".to_string();
+        let mut command = Command::new(&program);
+        command.args(&args).arg(script);
+        (command, program, args, options.cwd, None)
+    } else {
+        let canonical = std::fs::canonicalize(&options.cwd)
+            .map_err(|e| format!("Cannot open {}: {e}", options.cwd))?;
+        if !canonical.is_dir() {
+            return Err(format!("Not a directory: {}", options.cwd));
         }
-    }
-    let workspace_extension = WorkspaceExtension::create()?;
-    args.push("--extension".into());
-    args.push(workspace_extension.0.to_string_lossy().into_owned());
+        let cwd = plain_path(&canonical);
+        let program = options
+            .binary
+            .filter(|b| !b.trim().is_empty())
+            .unwrap_or_else(|| "omp".to_string());
+        let mut args = vec!["--mode".into(), "rpc-ui".into(), "--cwd".into(), cwd.clone()];
+        if let Some(model) = options.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            args.extend(["--model".into(), model.into()]);
+        }
+        args.extend(options.extra_args.unwrap_or_default().into_iter().filter(|arg| !arg.trim().is_empty()));
+        let extension = WorkspaceExtension::create()?;
+        args.extend(["--extension".into(), extension.0.to_string_lossy().into_owned()]);
+        let mut command = Command::new(&program);
+        command.args(&args).current_dir(canonical);
+        (command, program, args, cwd, Some(extension))
+    };
 
     let generation = state.next_generation();
-    let mut command = Command::new(&program);
-    command
-        .args(&args)
-        .current_dir(&canonical)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW: the agent owns no console of its own.
@@ -449,7 +436,7 @@ mod tests {
             stdin: child.stdin.take(),
             pid: child.id().unwrap(),
             child: Arc::new(Mutex::new(child)),
-            _workspace_extension: WorkspaceExtension::create().unwrap(),
+            _workspace_extension: None,
         };
         state.agents.lock().await.insert(generation, Arc::new(Mutex::new(handle)));
         (generation, stdout)

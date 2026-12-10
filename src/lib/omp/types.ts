@@ -559,11 +559,17 @@ export interface StartInfo {
   cwd: string;
 }
 
+export interface RemoteHost {
+  destination: string;
+  binary?: string;
+}
+
 export interface StartOptions {
   cwd: string;
   model?: string | null;
   binary?: string | null;
   extraArgs?: string[] | null;
+  remote?: RemoteHost;
 }
 
 export interface SessionSummary {

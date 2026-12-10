@@ -13,8 +13,9 @@ import { ProjectSelector } from "./ProjectSelector";
 
 const ROW_HEIGHT = 72;
 
-export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
+export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputElement>; onOpenRemote: () => void }) {
   const cwd = useAppStore((state) => state.cwd);
+  const remote = useAppStore((state) => state.remote);
   const status = useAppStore((state) => state.status);
   const hydrating = useAppStore((state) => state.hydrating);
   const branching = useAppStore((state) => state.branching);
@@ -26,12 +27,15 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
   const selectRuntime = useAppStore((state) => state.selectRuntime);
   const openSessions = useAppStore((state) => state.openSessions);
   const scope = useSessionNavigation((state) => state.worktreeScope);
-  const query = useSessionNavigation((state) => state.query);
-  const listing = useSessionNavigation((state) => state.sessionListing);
-  const loading = useSessionNavigation((state) => state.sessionsLoading);
+  const projectQuery = useSessionNavigation((state) => state.query);
+  const query = remote ? "" : projectQuery;
+  const listing = useAppStore((state) => state.sessionListing);
+  const loading = useAppStore((state) => state.sessionsLoading);
   const replacingSessions = useSessionNavigation((state) => state.replacingSessions);
-  const loadingMore = useSessionNavigation((state) => state.loadingMore);
-  const error = useSessionNavigation((state) => state.error);
+  const localLoadingMore = useSessionNavigation((state) => state.loadingMore);
+  const localError = useSessionNavigation((state) => state.error);
+  const loadingMore = !remote && localLoadingMore;
+  const error = remote ? undefined : localError;
   const pins = useSessionNavigation((state) => state.pinnedSessions);
   const setQuery = useSessionNavigation((state) => state.setQuery);
   const selectWorktree = useSessionNavigation((state) => state.selectWorktree);
@@ -43,16 +47,16 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
   const switchingProject = useSessionNavigation((state) => state.switchingProject);
   const switchingWorktree = useSessionNavigation((state) => state.switchingWorktree);
   const switchingWorkspace = Boolean(switchingProject || switchingWorktree);
-  const replacing = Boolean(switchingProject && !switchingWorktree) || replacingSessions;
+  const replacing = !remote && (Boolean(switchingProject && !switchingWorktree) || replacingSessions);
   const conversationPending = switchingWorkspace || hydrating || branching;
   const scrollRef = useRef<HTMLDivElement>(null);
   const restoration = useRef({ key: "", top: 0, pending: true });
   const [viewport, setViewport] = useState({ top: 0, height: 600 });
   const [renameDraft, setRenameDraft] = useState<{ runtimeId: number; value: string }>();
   const activeRename = renameDraft?.runtimeId === activeRuntimeId ? renameDraft : undefined;
-  const project = repositoryCwd ?? cwd ?? "";
+  const project = (remote ? cwd : repositoryCwd ?? cwd) ?? "";
   // Keep the saved scroll position from the former Recent view.
-  const scrollKey = JSON.stringify([sessionPathKey(project), "recent", scope, query]);
+  const scrollKey = remote ? "ssh" : JSON.stringify([sessionPathKey(project), "recent", scope, query]);
   const pinnedKeys = useMemo(() => new Set(pins.map(sessionPathKey)), [pins]);
   const rows = useMemo(() => {
     if (replacing) return [];
@@ -63,19 +67,21 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
       key: sessionPathKey(item.path), path: item.path, cwd: item.cwd,
       title: stripPrivateUse(item.title || item.preview || "Untitled session"),
       modifiedMs: item.modifiedMs,
-      runtime: openSessions.find((entry) => sessionPathKey(entry.path) === sessionPathKey(item.path)),
+      runtime: openSessions.find((entry) => !entry.remote && sessionPathKey(entry.path) === sessionPathKey(item.path)),
     }));
     for (const runtime of openSessions) {
-      if (!runtime.cwd || (!directoryKeys.has(sessionPathKey(runtime.cwd)) && sessionPathKey(runtime.cwd) !== sessionPathKey(cwd))) continue;
+      if (!runtime.cwd || Boolean(runtime.remote) !== Boolean(remote)) continue;
+      if (!remote && !directoryKeys.has(sessionPathKey(runtime.cwd)) && sessionPathKey(runtime.cwd) !== sessionPathKey(cwd)) continue;
       const existing = result.find((item) => item.runtime?.id === runtime.id);
       if (existing) {
         existing.title = runtime.title === "Untitled session" ? existing.title : runtime.title;
         existing.modifiedMs = Math.max(existing.modifiedMs, runtime.modifiedMs);
       } else {
-        result.push({ key: runtime.path ? sessionPathKey(runtime.path) : `runtime:${runtime.id}`, path: runtime.path ?? "", cwd: runtime.cwd, title: runtime.title, modifiedMs: runtime.modifiedMs, runtime });
+        result.push({ key: !remote && runtime.path ? sessionPathKey(runtime.path) : `runtime:${runtime.id}`, path: runtime.path ?? "", cwd: runtime.cwd, title: runtime.title, modifiedMs: runtime.modifiedMs, runtime });
       }
     }
     return result.filter((item) => {
+      if (remote) return true;
       if (!query && scope !== "all" && sessionPathKey(item.cwd) !== sessionPathKey(scope)) return false;
       if (query && !saved.has(sessionPathKey(item.path))) {
         const directory = directories.find((entry) => sessionPathKey(entry.cwd) === sessionPathKey(item.cwd));
@@ -83,7 +89,7 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
       }
       return true;
     }).sort((a, b) => b.modifiedMs - a.modifiedMs || a.key.localeCompare(b.key));
-  }, [replacing, listing, openSessions, cwd, scope, query]);
+  }, [replacing, listing, openSessions, cwd, scope, query, remote]);
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -97,8 +103,8 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
     element.scrollTop = restore.top;
     setViewport({ top: element.scrollTop, height: element.clientHeight });
     const reached = restore.top <= element.scrollHeight - element.clientHeight;
-    if (listing && !loading && (reached || !listing.nextCursor)) restore.pending = false;
-  }, [scrollKey, rows.length, loading, replacing, listing?.nextCursor]);
+    if ((!loading && (remote || listing)) && (reached || !listing?.nextCursor)) restore.pending = false;
+  }, [scrollKey, rows.length, loading, replacing, listing, remote]);
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return;
@@ -112,26 +118,26 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
 
   const start = Math.max(0, Math.floor(viewport.top / ROW_HEIGHT) - 4);
   const end = Math.min(rows.length, Math.ceil((viewport.top + viewport.height) / ROW_HEIGHT) + 4);
-  const listLabel = query ? "Search results" : "Recent sessions";
+  const listLabel = remote ? "SSH sessions" : query ? "Search results" : "Recent sessions";
 
   return (
     <aside aria-label="Project and session navigation" className="flex w-[280px] min-w-0 max-w-[70vw] shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
       <div className="shrink-0 space-y-3 border-b border-sidebar-border px-3 pt-4 pb-3">
-        <ProjectSelector />
+        <ProjectSelector onOpenRemote={onOpenRemote} />
         <p className="truncate px-1 text-[10px] text-muted-foreground" title={switchingProject ?? project}>{switchingProject ?? (project || "Open a folder to get started")}</p>
-        <div className="space-y-1.5">
+        {!remote && <div className="space-y-1.5">
           <WorktreeSelector value={scope} onSelect={(value) => void selectWorktree(value)} />
           {query && scope !== "all" && <p className="px-1 text-[10px] text-muted-foreground">Searching all project Worktrees</p>}
-        </div>
+        </div>}
       </div>
       <div className="flex shrink-0 items-center gap-1.5 px-3 pt-3 pb-2">
-        <SearchInput ref={searchRef} className="flex-1" aria-label="Search project sessions" placeholder="Search project sessions…" value={query} onChange={(event) => setQuery(event.target.value)} clear={query ? { label: "Clear session search", onClick: () => setQuery("") } : undefined} />
+        {remote ? <span className="flex-1 px-1 text-xs text-muted-foreground">{listLabel}</span> : <SearchInput ref={searchRef} className="flex-1" aria-label="Search project sessions" placeholder="Search project sessions…" value={query} onChange={(event) => setQuery(event.target.value)} clear={query ? { label: "Clear session search", onClick: () => setQuery("") } : undefined} />}
         <Button type="button" variant="ghost" size="icon" aria-label="New Session" title="New Session" disabled={!cwd || conversationPending} onClick={() => void newSession()}><MessageSquarePlus aria-hidden="true" strokeWidth={1.5} /></Button>
       </div>
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 [overflow-anchor:none]" onScroll={(event) => {
         const element = event.currentTarget;
         setViewport({ top: element.scrollTop, height: element.clientHeight });
-        if (!replacing && !restoration.current.pending) rememberScroll(scrollKey, element.scrollTop);
+        if (!remote && !replacing && !restoration.current.pending) rememberScroll(scrollKey, element.scrollTop);
       }} onWheel={() => { if (!replacing) restoration.current.pending = false; }}>
         <div role="list" aria-label={listLabel} style={{ height: rows.length * ROW_HEIGHT, position: "relative" }}>
           {rows.slice(start, end).map((item, offset) => {
@@ -140,7 +146,7 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
             const pinned = pinnedKeys.has(sessionPathKey(item.path));
             return <div role="listitem" key={item.key} style={{ position: "absolute", top: (start + offset) * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0 }} className="pb-1">
               <div className={cn("group flex h-full min-w-0 items-center rounded-lg", current ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60")}>
-                <button type="button" disabled={conversationPending} aria-current={current ? "page" : undefined} className="flex h-full min-w-0 flex-1 flex-col justify-center gap-1 rounded-lg px-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" title={`${item.title}\n${item.cwd}`} onClick={(event) => {
+                <button type="button" disabled={conversationPending} aria-current={current ? "page" : undefined} className="flex h-full min-w-0 flex-1 flex-col justify-center gap-1 rounded-lg px-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" title={`${item.title}\n${item.runtime?.remote ? `${item.runtime.remote.destination}:` : ""}${item.cwd}`} onClick={(event) => {
                   // A refresh can move a different row under the pointer between clicks.
                   if (event.detail > 1 || current) return;
                   if (item.runtime) selectRuntime(item.runtime.id);
@@ -150,7 +156,7 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
                     {item.runtime?.busy ? <LoaderCircle aria-label="Agent running" className="size-3 shrink-0 animate-spin text-emerald-500 motion-reduce:animate-none" /> : <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", current ? "bg-emerald-500" : "bg-muted-foreground/40")} />}
                     <span className={cn("min-w-0 truncate text-[12px]", current && "font-medium")}>{item.title}</span>
                   </span>
-                  <span className="flex w-full min-w-0 items-center gap-1 text-[10px] text-muted-foreground"><GitBranch aria-hidden="true" className="size-3 shrink-0" /><span className="min-w-0 truncate">{worktreeName(item.cwd, directory?.branch)}</span><span className="shrink-0">· {formatRelativeTime(item.modifiedMs)}</span></span>
+                  <span className="flex w-full min-w-0 items-center gap-1 text-[10px] text-muted-foreground"><GitBranch aria-hidden="true" className="size-3 shrink-0" /><span className="min-w-0 truncate">{item.runtime?.remote ? `${item.runtime.remote.destination}:${item.cwd}` : worktreeName(item.cwd, directory?.branch)}</span><span className="shrink-0">· {formatRelativeTime(item.modifiedMs)}</span></span>
                   {Boolean(item.runtime?.dialogs) && <span className="text-[10px] text-amber-500">Needs input</span>}
                 </button>
                 {current && !conversationPending && status === "ready" && (
@@ -160,7 +166,7 @@ export function Sidebar({ searchRef }: { searchRef: Ref<HTMLInputElement> }) {
                     <Pencil aria-hidden="true" className="size-3" />
                   </button>
                 )}
-                {item.path && <button type="button" aria-label={`${pinned ? "Unpin" : "Pin"} session ${item.title}`} aria-pressed={pinned} onClick={() => togglePin(item.path)} className={cn("mr-1.5 shrink-0 rounded p-1.5 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring", !pinned && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")}><Pin aria-hidden="true" className={cn("size-3", pinned && "fill-current")} /></button>}
+                {!remote && item.path && <button type="button" aria-label={`${pinned ? "Unpin" : "Pin"} session ${item.title}`} aria-pressed={pinned} onClick={() => togglePin(item.path)} className={cn("mr-1.5 shrink-0 rounded p-1.5 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring", !pinned && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")}><Pin aria-hidden="true" className={cn("size-3", pinned && "fill-current")} /></button>}
               </div>
             </div>;
           })}

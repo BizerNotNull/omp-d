@@ -8,6 +8,7 @@ mod git_status;
 mod rpc_frame;
 mod sessions;
 mod settings;
+mod ssh;
 mod terminal;
 
 use agent::{AgentState, StartOptions};
@@ -187,6 +188,9 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            #[cfg(target_os = "android")]
+            let home = app.path().app_local_data_dir()?;
+            #[cfg(not(target_os = "android"))]
             let home = app.path().home_dir()?;
             app.manage(diagnostics::init(&home)?);
             Ok(())

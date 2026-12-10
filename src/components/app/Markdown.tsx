@@ -7,6 +7,7 @@ import rehypeHighlight from "rehype-highlight";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@/lib/diagnostics";
 import { markdownFilePath } from "@/lib/markdown-file-path";
+import { useAppStore } from "@/lib/omp/store";
 import { cn } from "@/lib/utils";
 import { SvgFigure } from "./SvgFigure";
 import { MermaidFigure } from "./MermaidFigure";
@@ -53,9 +54,11 @@ function tableRows(node: MarkdownNode): string[][] {
 }
 
 function Link({ href, children, node, title, ...props }: ComponentPropsWithoutRef<"a"> & ExtraProps) {
+  const remote = useAppStore((state) => Boolean(state.remote));
   const [failed, setFailed] = useState(false);
   const localPath = node && localLinkPaths.get(node);
   if (localPath) {
+    if (remote) return <span title={title ?? localPath}>{children}</span>;
     const shortcut = "Ctrl + click to open";
     return (
       <a

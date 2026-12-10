@@ -17,6 +17,7 @@ import type {
   ImageContent,
   Model,
   NavigateTreeResult,
+  RemoteHost,
   PromptResultFrame,
   RpcCommand,
   RpcFrame,
@@ -40,6 +41,7 @@ import type { RetryProgress } from "./transcript";
 const LAST_CWD_KEY = "ompd:lastCwd";
 const LAST_SESSION_KEY = "ompd:lastSession";
 const LAST_PROJECT_KEY = "ompd:lastProject";
+const LAST_REMOTE_KEY = "ompd:lastRemote";
 const PREFS_KEY = "ompd:prefs";
 const TUI_ONLY_COMMANDS = [
   "agents", "branch", "cleanse", "clear", "collab", "copy", "delete", "exit", "extensions", "fork", "git",
@@ -135,6 +137,7 @@ export interface OpenSession {
   sessionId?: string;
   path?: string;
   cwd?: string;
+  remote?: RemoteHost;
   title: string;
   busy: boolean;
   modifiedMs: number;
@@ -160,6 +163,7 @@ interface AppState {
   hydrating: boolean;
   error?: string;
   cwd?: string;
+  remote?: RemoteHost;
   startInfo?: StartInfo;
   preferences: Preferences;
 
@@ -207,6 +211,7 @@ interface AppState {
 
   bootstrap: () => Promise<void>;
   connect: (cwd: string, prefs?: Partial<Preferences>) => Promise<void>;
+  openRemote: (remote: RemoteHost, cwd: string) => Promise<void>;
   restart: () => Promise<void>;
   disconnect: () => Promise<void>;
   updatePreferences: (partial: Partial<Preferences>) => void;
@@ -271,7 +276,7 @@ let initialized = false;
 let frontend: Promise<number> | undefined;
 const runtimeModifiedTimes = new Map<number, number>();
 const runtimeDisposers = new WeakMap<RuntimeStore, () => Promise<void>>();
-function createRuntimeStore(id: number, initialSessionPath?: string) {
+function createRuntimeStore(id: number, initialSessionPath?: string, remote?: RemoteHost) {
 const omp = new OmpClient();
 let connectTicket = 0;
 let catalogSubscription: (() => void) | undefined;
@@ -313,7 +318,7 @@ function syncModelDefaults(): Promise<boolean> | undefined {
   if (applyingDefaults) return applyingDefaults;
   const state = runtime.getState();
   const defaults = state.preferences.modelDefaults;
-  if (!defaults || defaults === attemptedDefaults || state.status !== "ready" || state.hydrating
+  if (remote || !defaults || defaults === attemptedDefaults || state.status !== "ready" || state.hydrating
     || state.busy || state.submitting || state.branching || state.localExecution || state.btwStarting || state.btwRunningId
     || state.session?.isStreaming || state.session?.isCompacting || state.session?.hasPendingAsyncWork
     || state.session?.queuedMessageCount || state.queue.steering.length || state.queue.followUp.length
@@ -398,6 +403,8 @@ const runtime = create<AppState>()((set, get) => ({
   activeRuntimeId: id,
   openSessions: [],
   selectRuntime,
+  remote,
+  openRemote: async (host, cwd) => { await openRuntime(cwd, undefined, undefined, host); },
   draftText: "",
   draftImages: [],
   submitting: false,
@@ -413,7 +420,7 @@ const runtime = create<AppState>()((set, get) => ({
       if (image) images.push({ type: "image", ...image });
       else missing.push(path);
     }
-    const references = formatPathReferences(missing);
+    const references = remote ? "" : formatPathReferences(missing);
     set((state) => ({
       droppedImagesPending: state.droppedImagesPending - 1,
       ...(images.length && { draftImages: [...state.draftImages, ...images] }),
@@ -458,10 +465,15 @@ const runtime = create<AppState>()((set, get) => ({
   editorToken: 0,
 
   bootstrap: async () => {
-    if (initialized) return;
+    if (remote || initialized) return;
     if (get().cwd && get().status !== "idle") return;
     initialized = true;
     set({ initialized: true });
+    const previousRemote = readLastRemote();
+    if (previousRemote) {
+      await openRuntime(previousRemote.cwd, previousRemote.path, undefined, previousRemote.remote);
+      return;
+    }
     // Each runtime subscribes at construction, including while it is hidden.
     let cwd = localStorage.getItem(LAST_CWD_KEY);
     const previousSession = localStorage.getItem(LAST_SESSION_KEY);
@@ -507,13 +519,16 @@ const runtime = create<AppState>()((set, get) => ({
     const entry = runtimes.get(id);
     if (entry && initialSessionPath) entry.path = initialSessionPath;
     const preferences = { ...get().preferences, ...prefs };
-    const cachedCatalog = catalogSnapshot(catalogCacheKey(cwd, preferences));
+    const cachedCatalog = remote
+      ? { models: undefined, modelRoles: {}, modelsLoading: false, rolesLoading: false, modelsError: undefined, rolesError: undefined }
+      : catalogSnapshot(catalogCacheKey(cwd, preferences));
     lastErrorTimestamp = undefined;
     latestRetryProgress = undefined;
     set({
       status: "starting",
       hydrating: true,
       error: undefined,
+      ...(remote && { diagnostics: [] }),
       cwd,
       preferences,
       ...cachedCatalog,
@@ -544,29 +559,29 @@ const runtime = create<AppState>()((set, get) => ({
       gitStatusError: undefined,
     });
     set({ busy: false, queue: { steering: [], followUp: [] }, startInfo: undefined, protocolVersion: undefined });
-    bindCatalog(catalogCacheKey(cwd, preferences));
+    if (!remote) bindCatalog(catalogCacheKey(cwd, preferences));
     savePreferences(preferences);
     try {
-      const extraArgs = splitExtraArgs(preferences.extraArgs);
       // All runtimes in this renderer share ownership. A reloaded renderer must
       // wait for the old children to exit before it can restore a session.
       const owner = await (frontend ??= invoke<number>("attach_frontend"));
       if (ticket !== connectTicket) return;
-      const info = await omp.start(owner, {
+      const info = await omp.start(owner, remote ? { cwd, remote } : {
         cwd,
         binary: preferences.binary.trim() || "omp",
         model: preferences.model.trim() || null,
-        extraArgs,
+        extraArgs: splitExtraArgs(preferences.extraArgs),
       });
       if (ticket !== connectTicket) return;
-      if (activeRuntime === runtime) localStorage.setItem(LAST_CWD_KEY, info.cwd);
       set({ startInfo: info, cwd: info.cwd });
-      void get().fetchModels();
+      if (!remote) void get().fetchModels();
       await omp.send({ type: "set_ask_dialog", enabled: true }).catch(() => {});
       if (ticket !== connectTicket) return;
       if (initialSessionPath) {
         const restoreStarted = performance.now();
-        const response = await omp.send<{ cancelled: boolean }>({ type: "switch_session", sessionPath: initialSessionPath });
+        const target = remote && !initialSessionPath.startsWith("/")
+          ? { sessionId: initialSessionPath } : { sessionPath: initialSessionPath };
+        const response = await omp.send<{ cancelled: boolean }>({ type: "switch_session", ...target });
         if (ticket !== connectTicket) return;
         if (response.data?.cancelled) throw new Error("Session switch was cancelled.");
         initialSessionPath = undefined;
@@ -577,6 +592,7 @@ const runtime = create<AppState>()((set, get) => ({
       await get().refreshAll();
       if (ticket !== connectTicket) return;
       set({ hydrating: false });
+      if (remote) void get().fetchModels();
       await syncModelDefaults();
       if (ticket !== connectTicket) return;
       recordPhase("hydrate", hydrateStarted);
@@ -584,6 +600,7 @@ const runtime = create<AppState>()((set, get) => ({
       const navigation = useSessionNavigation.getState();
       if (!navigation.switchingProject && !navigation.switchingWorktree && !navigation.sessionsLoading) void get().loadSessions();
     } catch (error) {
+      if (remote && ticket === connectTicket) await omp.stop().catch(() => {});
       if (ticket !== connectTicket) return;
       set({ status: "error", hydrating: false, error: describeError(error), sessionsLoading: false });
     }
@@ -591,7 +608,9 @@ const runtime = create<AppState>()((set, get) => ({
 
   restart: async () => {
     const cwd = get().cwd;
-    const previousSession = get().session?.sessionFile ?? initialSessionPath;
+    const state = get();
+    const previousSession = (!remote || hasSessionActivity(state) ? state.session?.sessionFile : undefined)
+      ?? initialSessionPath;
     if (!cwd) return;
     initialSessionPath = previousSession;
     await get().connect(cwd);
@@ -616,11 +635,11 @@ const runtime = create<AppState>()((set, get) => ({
       if (entry.store !== runtime) {
         entry.store.setState({ preferences });
         const cwd = entry.store.getState().cwd;
-        if (cwd && catalogCacheKey(cwd, previous) !== catalogCacheKey(cwd, preferences)) void entry.store.getState().fetchModels(true);
+        if (!entry.store.getState().remote && cwd && catalogCacheKey(cwd, previous) !== catalogCacheKey(cwd, preferences)) void entry.store.getState().fetchModels(true);
       }
     }
     const cwd = get().cwd;
-    if (cwd && catalogCacheKey(cwd, previous) !== catalogCacheKey(cwd, preferences)) {
+    if (!remote && cwd && catalogCacheKey(cwd, previous) !== catalogCacheKey(cwd, preferences)) {
       bindCatalog(catalogCacheKey(cwd, preferences));
       void get().fetchModels(true);
     }
@@ -788,7 +807,7 @@ const runtime = create<AppState>()((set, get) => ({
 
   refreshGitStatus: async () => {
     const { cwd, status } = get();
-    if (!cwd || status !== "ready") return;
+    if (remote || !cwd || status !== "ready") return;
     const ticket = connectTicket;
     const key = `${ticket}:${cwd}`;
     if (gitRefreshKey === key) return;
@@ -874,7 +893,7 @@ const runtime = create<AppState>()((set, get) => ({
     return navigateConversation(set, get, entryId);
   },
   loadSessions: async () => {
-    if (activeRuntime !== runtime) return;
+    if (remote || activeRuntime !== runtime) return;
     await useSessionNavigation.getState().refresh();
   },
 
@@ -937,7 +956,7 @@ const runtime = create<AppState>()((set, get) => ({
       let command = source;
       if (kind === "python") {
         if (!pythonInterpreter) {
-          pushToast(set, "warning", "Install Python or set the Python interpreter in Settings.");
+          pushToast(set, "warning", remote ? "Configure Python on the SSH host." : "Install Python or set the Python interpreter in Settings.");
           return;
         }
         command = pythonShellCommand(pythonInterpreter, source);
@@ -1157,21 +1176,20 @@ const runtime = create<AppState>()((set, get) => ({
     const cwd = targetCwd ?? state.cwd ?? navigation.recentWorktrees[0] ?? navigation.repositoryCwd;
     if (!cwd || state.branching) return;
     const draft = state.messages.length === 0 ? { draftText: state.draftText, draftImages: state.draftImages } : undefined;
-    await openRuntime(cwd, undefined, draft);
+    await openRuntime(cwd, undefined, draft, remote);
   },
 
   switchSession: async (path, targetCwd) => {
     if (get().branching) return;
-    const existing = [...runtimes.values()].find((entry) =>
-      sessionPathKey(entry.store.getState().session?.sessionFile ?? entry.path) === sessionPathKey(path));
+    const existing = findRuntimeBySession(path, remote);
     if (existing) {
       selectRuntime(existing.store.getState().activeRuntimeId);
       return;
     }
     const navigation = useSessionNavigation.getState();
-    const cwd = targetCwd ?? navigation.sessionListing?.sessions.find((entry) =>
-      sessionPathKey(entry.path) === sessionPathKey(path))?.cwd ?? get().cwd;
-    if (cwd) await openRuntime(cwd, path);
+    const cwd = targetCwd ?? (!remote ? navigation.sessionListing?.sessions.find((entry) =>
+      sessionPathKey(entry.path) === sessionPathKey(path))?.cwd : undefined) ?? get().cwd;
+    if (cwd) await openRuntime(cwd, path, undefined, remote);
   },
 
   renameSession: async (name) => {
@@ -1189,12 +1207,27 @@ const runtime = create<AppState>()((set, get) => ({
   fetchModels: async (force = false) => {
     const { cwd, preferences, status } = get();
     if (!cwd || (status !== "ready" && status !== "starting")) return;
+    if (remote) {
+      if (get().modelsLoading || (!force && get().models)) return;
+      const ticket = connectTicket;
+      set({ modelsLoading: true, modelsError: undefined });
+      try {
+        const response = await omp.send<{ models: Model[] }>({ type: "get_available_models" });
+        if (ticket === connectTicket && ["ready", "starting"].includes(get().status)) set({ models: response.data?.models });
+      } catch (error) {
+        if (ticket === connectTicket && ["ready", "starting"].includes(get().status)) set({ modelsError: describeError(error) });
+      } finally {
+        if (ticket === connectTicket) set({ modelsLoading: false });
+      }
+      return;
+    }
     const key = catalogCacheKey(cwd, preferences);
     bindCatalog(key);
     await fetchCatalog(key, { cwd, binary: preferences.binary.trim() || "omp", extraArgs: splitExtraArgs(preferences.extraArgs) }, force);
   },
 
   setModel: async (provider, id) => {
+    if (remote) return changeRemoteModel({ type: "set_model", provider, modelId: id });
     const state = get();
     const previous = state.preferences.modelDefaults;
     const model = previous?.model;
@@ -1206,6 +1239,7 @@ const runtime = create<AppState>()((set, get) => ({
   setThinkingLevel: async (level) => {
     const state = get();
     if (!state.thinkingLevels.includes(level)) return;
+    if (remote) { await changeRemoteModel({ type: "set_thinking_level", level }); return; }
     state.updatePreferences({ modelDefaults: { ...state.preferences.modelDefaults, thinking: level } });
     await syncModelDefaults();
   },
@@ -1539,6 +1573,19 @@ const runtime = create<AppState>()((set, get) => ({
 
 type SetState = (partial: Partial<AppState> | ((state: AppState) => Partial<AppState>)) => void;
 
+async function changeRemoteModel(command: RpcCommand): Promise<boolean> {
+  const ticket = connectTicket;
+  try {
+    await omp.send(command);
+    if (ticket !== connectTicket) return false;
+    await runtime.getState().refreshState();
+    return ticket === connectTicket;
+  } catch (error) {
+    if (ticket === connectTicket) pushToast(runtime.setState, "error", describeError(error));
+    return false;
+  }
+}
+
 async function openBtwHistory(set: SetState, get: () => AppState) {
   const { btwLoading, btwRecords } = get();
   if (btwLoading) {
@@ -1762,12 +1809,12 @@ function handleExtensionRequest(request: ExtensionUIRequest, set: SetState, get:
         const cwd = request.statusText;
         if (!cwd || cwd === get().cwd) return;
         runtimeModifiedTimes.set(id, Date.now());
-        if (activeRuntime === runtime) localStorage.setItem(LAST_CWD_KEY, cwd);
+        if (!remote && activeRuntime === runtime) localStorage.setItem(LAST_CWD_KEY, cwd);
         set({
           cwd,
           gitStatus: undefined,
           gitStatusError: undefined,
-          ...catalogSnapshot(catalogCacheKey(cwd, get().preferences)),
+          ...(!remote && catalogSnapshot(catalogCacheKey(cwd, get().preferences))),
         });
         void get().loadSessions();
         void get().fetchModels();
@@ -1799,7 +1846,7 @@ function handleExtensionRequest(request: ExtensionUIRequest, set: SetState, get:
       get().setEditorText(request.text);
       return;
     case "open_url":
-      void openUrl(request.url).catch((error) => pushToast(set, "warning", `Could not open link: ${describeError(error)}`));
+      if (!remote) void openUrl(request.url).catch((error) => pushToast(set, "warning", `Could not open link: ${describeError(error)}`));
       return;
     case "cancel":
       set((state) => ({ dialogs: state.dialogs.filter((dialog) => dialog.id !== request.targetId) }));
@@ -1896,13 +1943,21 @@ if (import.meta.hot) import.meta.hot.dispose(discardSpare);
 export const useAppStore = create<AppState>()(() => activeRuntime.getState());
 
 configureSessionNavigation({
-  newSession: (cwd) => useAppStore.getState().newSession(cwd),
-  switchSession: (path, cwd) => useAppStore.getState().switchSession(path, cwd),
+  newSession: async (cwd) => {
+    const state = activeRuntime.getState();
+    if (state.remote) await openRuntime(cwd);
+    else await state.newSession(cwd);
+  },
+  switchSession: async (path, cwd) => {
+    const state = activeRuntime.getState();
+    if (!state.remote) return state.switchSession(path, cwd);
+    const existing = findRuntimeBySession(path);
+    if (existing) selectRuntime(existing.store.getState().activeRuntimeId);
+    else await openRuntime(cwd, path);
+  },
   selectOpenSession: (cwd, path) => {
-    const entries = [...runtimes.values()];
-    const existing = path
-      ? entries.find((entry) => sessionPathKey(entry.store.getState().session?.sessionFile ?? entry.path) === sessionPathKey(path))
-      : entries.find((entry) => sessionPathKey(entry.store.getState().cwd) === sessionPathKey(cwd));
+    const existing = path ? findRuntimeBySession(path)
+      : [...runtimes.values()].find(({ store }) => !store.getState().remote && sessionPathKey(store.getState().cwd) === sessionPathKey(cwd));
     if (!existing) return false;
     selectRuntime(existing.store.getState().activeRuntimeId);
     return true;
@@ -1910,7 +1965,7 @@ configureSessionNavigation({
 });
 useSessionNavigation.subscribe(({ repositoryCwd, sessionListing, sessionsLoading }) => {
   if (repositoryCwd) localStorage.setItem(LAST_PROJECT_KEY, repositoryCwd);
-  useAppStore.setState({ sessionListing, sessionsLoading });
+  if (!activeRuntime.getState().remote) useAppStore.setState({ sessionListing, sessionsLoading });
 });
 
 /** A runtime exists as soon as omp starts; conversation is what makes it a session. */
@@ -1923,14 +1978,16 @@ function hasSessionActivity(state: AppState): boolean {
 }
 
 function publishActiveRuntime(active: AppState, openSessions = useAppStore.getState().openSessions) {
-  const { sessionListing, sessionsLoading } = useSessionNavigation.getState();
-  useAppStore.setState({ ...active, openSessions, sessionListing, sessionsLoading }, true);
+  const navigation = useSessionNavigation.getState();
+  useAppStore.setState({ ...active, openSessions,
+    sessionListing: active.remote ? undefined : navigation.sessionListing,
+    sessionsLoading: !active.remote && navigation.sessionsLoading }, true);
 }
 
 function publishRuntimes() {
   const { sessionListing } = useSessionNavigation.getState();
   const openSessions = [...runtimes].filter(([, { store, path }]) =>
-    path || hasSessionActivity(store.getState())).map(([id, { store, path }]): OpenSession => {
+    path || store.getState().remote || hasSessionActivity(store.getState())).map(([id, { store, path }]): OpenSession => {
     const state = store.getState();
     const sessionPath = state.session?.sessionFile ?? path;
     const pathKey = sessionPathKey(sessionPath);
@@ -1939,9 +1996,10 @@ function publishRuntimes() {
       sessionId: state.session?.sessionId,
       path: sessionPath,
       cwd: state.cwd,
+      remote: state.remote,
       title: sessionTitle(state.session),
       modifiedMs: Math.max(runtimeModifiedTimes.get(id) ?? 0,
-        sessionListing?.sessions.find((session) => sessionPathKey(session.path) === pathKey)?.modifiedMs ?? 0),
+        (state.remote ? 0 : sessionListing?.sessions.find((session) => sessionPathKey(session.path) === pathKey)?.modifiedMs ?? 0)),
       busy: state.busy || Boolean(state.localExecution || state.session?.hasPendingAsyncWork),
       dialogs: state.dialogs.length,
       status: state.status,
@@ -1949,6 +2007,14 @@ function publishRuntimes() {
   });
   publishActiveRuntime(activeRuntime.getState(), openSessions);
   const active = activeRuntime.getState();
+  if (active.remote) {
+    discardSpare();
+    if (active.cwd && active.status === "ready" && !active.hydrating) {
+      const path = hasSessionActivity(active) ? active.session?.sessionFile : undefined;
+      localStorage.setItem(LAST_REMOTE_KEY, JSON.stringify({ cwd: active.cwd, remote: active.remote, path }));
+    }
+    return;
+  }
   if (active.cwd) {
     const key = startupKey(active.cwd, active.preferences);
     if (spareRuntime && spareRuntime.key !== key) discardSpare();
@@ -1956,6 +2022,7 @@ function publishRuntimes() {
     if (hasSessionActivity(active) && active.status === "ready") prewarmRuntime(active.cwd, active.preferences);
   }
   if (active.cwd) {
+    localStorage.removeItem(LAST_REMOTE_KEY);
     const path = (hasSessionActivity(active) ? active.session?.sessionFile : undefined)
       ?? runtimes.get(active.activeRuntimeId)?.path;
     rememberActiveSession(active.cwd, path);
@@ -1976,6 +2043,7 @@ function subscribeRuntime(runtime: RuntimeStore) {
     const nextModified = runtimeModifiedTimes.get(id);
     const summaryChanged = state.cwd !== previous.cwd || state.session !== previous.session
       || state.status !== previous.status || state.busy !== previous.busy
+      || (state.remote && state.hydrating !== previous.hydrating)
       || Boolean(state.localExecution) !== Boolean(previous.localExecution)
       || state.dialogs.length !== previous.dialogs.length || path !== entry.path || nextModified !== modified
       || hasSessionActivity(state) !== hasSessionActivity(previous);
@@ -2000,17 +2068,44 @@ function selectRuntime(id: number) {
   publishRuntimes();
   const state = activeRuntime.getState();
   document.title = `${sessionTitle(state.session)} — omp-d`;
-  if (state.cwd) localStorage.setItem(LAST_CWD_KEY, state.cwd);
   const navigation = useSessionNavigation.getState();
   if (state.status === "ready" && !navigation.switchingProject && !navigation.switchingWorktree && !navigation.sessionsLoading) void state.loadSessions();
 }
 
-async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "draftText" | "draftImages">) {
+function sameHost(left?: RemoteHost, right?: RemoteHost): boolean {
+  return left?.destination === right?.destination && left?.binary === right?.binary;
+}
+
+function findRuntimeBySession(path: string, remote?: RemoteHost) {
+  return [...runtimes.values()].find((entry) => {
+    const state = entry.store.getState();
+    if (!sameHost(state.remote, remote)) return false;
+    const savedPath = state.session?.sessionFile ?? entry.path;
+    return remote ? savedPath === path || state.session?.sessionId === path
+      : sessionPathKey(savedPath) === sessionPathKey(path);
+  });
+}
+
+function readLastRemote(): { remote: RemoteHost; cwd: string; path?: string } | undefined {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAST_REMOTE_KEY) ?? "null");
+    if (typeof saved?.remote?.destination === "string" && typeof saved.cwd === "string") {
+      return {
+        remote: { destination: saved.remote.destination, binary: typeof saved.remote.binary === "string" ? saved.remote.binary : undefined },
+        cwd: saved.cwd,
+        path: typeof saved.path === "string" ? saved.path : undefined,
+      };
+    }
+  } catch { /* An invalid saved target must not prevent local startup. */ }
+}
+
+async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "draftText" | "draftImages">, remote?: RemoteHost) {
   if (!path) {
     // An untouched composer is reused instead of spawning a second untracked runtime.
     const empty = [...runtimes.values()].find((entry) => !entry.path
       && ["starting", "ready"].includes(entry.store.getState().status)
-      && sessionPathKey(entry.store.getState().cwd) === sessionPathKey(cwd)
+      && sameHost(entry.store.getState().remote, remote)
+      && (remote ? entry.store.getState().cwd === cwd : sessionPathKey(entry.store.getState().cwd) === sessionPathKey(cwd))
       && !entry.store.getState().btwStarting && !hasSessionActivity(entry.store.getState()));
     if (empty) {
       if (draft) empty.store.setState(draft);
@@ -2018,26 +2113,27 @@ async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "d
       return empty.store;
     }
   }
-  if (!path && !activeRuntime.getState().cwd && activeRuntime.getState().status === "idle") {
+  if (!remote && !path && !activeRuntime.getState().remote && !activeRuntime.getState().cwd && activeRuntime.getState().status === "idle") {
     const store = activeRuntime;
     if (draft) store.setState(draft);
     await store.getState().connect(cwd);
     return store;
   }
   const preferences = activeRuntime.getState().preferences;
-  const spare = !path && spareRuntime?.ready && spareRuntime.key === startupKey(cwd, preferences)
+  const spare = !remote && !path && spareRuntime?.ready && spareRuntime.key === startupKey(cwd, preferences)
     && spareRuntime.store.getState().status === "ready"
     && !hasSessionActivity(spareRuntime.store.getState()) && !spareRuntime.store.getState().dialogs.length
     ? spareRuntime : undefined;
   if (spare) spareRuntime = undefined;
   const id = spare?.store.getState().activeRuntimeId ?? ++runtimeSequence;
-  const store = spare?.store ?? createRuntimeStore(id, path);
+  const store = spare?.store ?? createRuntimeStore(id, path, remote);
   store.setState({ preferences, ...draft });
   runtimes.set(id, { store, path });
+  if (remote) store.setState({ cwd });
   subscribeRuntime(store);
   selectRuntime(id);
   if (!spare) await store.getState().connect(cwd);
-  if (activeRuntime === store && store.getState().status === "ready") prewarmRuntime(cwd, preferences);
+  if (!remote && activeRuntime === store && store.getState().status === "ready") prewarmRuntime(cwd, preferences);
   return store;
 }
 

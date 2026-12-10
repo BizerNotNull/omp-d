@@ -5,6 +5,8 @@ const commands: Array<{ generation: number; command: Record<string, unknown> }> 
 const stopped: number[] = [];
 let generation = 0;
 let acknowledgePrompt: (() => void) | undefined;
+const launches: Array<{ cwd: string; remote?: { destination: string }; extraArgs?: string[] }> = [];
+const remoteOwners = new Map<number, string>();
 let finishImageDrop: ((images: ({ mimeType: string; data: string } | null)[]) => void) | undefined;
 const restoredPaths = new Map<number, string>();
 const modelSettings = new Map<number, { model: { provider: string; id: string }; thinkingLevel: string }>();
@@ -38,10 +40,12 @@ mock.module("@tauri-apps/plugin-dialog", () => ({ open: async () => null }));
 mock.module("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
 mock.module("@tauri-apps/api/core", () => ({
   isTauri: () => false,
-  invoke: async (name: string, args: { generation: number; command: { type: string; id: string } & Record<string, unknown>; options: { cwd: string } }) => {
+  invoke: async (name: string, args: { generation: number; command: { type: string; id: string } & Record<string, unknown>; options: (typeof launches)[number] }) => {
     if (name === "attach_frontend") return 1;
     if (name === "start_agent") {
       const owner = ++generation;
+      launches.push(args.options);
+      if (args.options.remote) remoteOwners.set(owner, args.options.remote.destination);
       // Exercise ready-before-invoke resolution for simultaneous clients.
       frame(owner, { type: "ready", protocolVersion: 1 });
       modelSettings.set(owner, { model: { provider: "test", id: "original" }, thinkingLevel: "low" });
@@ -65,14 +69,15 @@ mock.module("@tauri-apps/api/core", () => ({
         if (!command.id.startsWith("ompd-workspace-")) { acknowledgePrompt = () => respond({ agentInvoked: true }); return; }
         break;
       case "switch_session":
-        restoredPaths.set(owner, String(command.sessionPath));
+        restoredPaths.set(owner, String(command.sessionPath ?? `/sessions/${command.sessionId}.jsonl`));
         respond({ cancelled: false });
         return;
       case "get_state":
-        respond({ sessionId: `session-${owner}`, sessionFile: restoredPaths.get(owner) ?? `D:/sessions/${owner}.jsonl`, sessionName: `Session ${owner}`, isStreaming: owner === 1, messageCount: 1, ...modelSettings.get(owner) });
+        respond({ sessionId: `session-${owner}`, sessionFile: restoredPaths.get(owner) ?? (remoteOwners.has(owner) ? `/sessions/${owner}.jsonl` : `D:/sessions/${owner}.jsonl`), sessionName: `Session ${owner}`, isStreaming: owner === 1, messageCount: 1, ...modelSettings.get(owner) });
         return;
       case "get_messages": respond({ messages: [{ role: "user", content: "Existing conversation", timestamp: 1 }] }); return;
       case "get_entries": respond({ entries: [], leafId: null }); return;
+      case "get_available_models": respond({ models: [{ provider: "remote", id: remoteOwners.get(owner) }] }); return;
       case "get_available_thinking_levels":
         respond({ levels: ["off", "low", "high"] });
         return;
@@ -296,4 +301,49 @@ test("global selections reach idle, settling, new, and restored runtimes without
     await first.disconnect();
     await second.disconnect();
   }
+});
+
+test("SSH hosts isolate identical paths, resume remotely and never inherit local model defaults", async () => {
+  const get = useAppStore.getState;
+  const local = get();
+  const localCwd = storage.get("ompd:lastCwd");
+  const prefs = storage.get("ompd:prefs");
+  const cwd = "/srv/shared";
+  const path = "/sessions/shared.jsonl";
+  try {
+    await get().openRemote({ destination: "alpha" }, cwd);
+    await get().switchSession(path);
+    const alpha = get();
+    expect(alpha.session?.sessionFile).toBe(path);
+    expect(alpha.models).toEqual([{ provider: "remote", id: "alpha" }]);
+    expect(alpha.session?.model?.id).toBe("original");
+    expect(await alpha.setModel("remote", "alpha")).toBe(true);
+    expect(storage.get("ompd:prefs")).toBe(prefs);
+
+    await get().openRemote({ destination: "beta" }, cwd);
+    await get().switchSession("shared");
+    const beta = get();
+    expect(beta.session?.sessionFile).toBe(path);
+    expect(beta.activeRuntimeId).not.toBe(alpha.activeRuntimeId);
+    expect(launches.at(-1)).toEqual({ cwd, remote: { destination: "beta" } });
+    expect(storage.get("ompd:lastCwd")).toBe(localCwd);
+    expect(JSON.parse(storage.get("ompd:lastRemote")!)).toEqual({ cwd, remote: { destination: "beta" }, path });
+
+    await beta.restart();
+    expect(get().session?.sessionFile).toBe(path);
+    expect(get().startInfo?.generation).not.toBe(beta.startInfo?.generation);
+    expect(stopped).toContain(beta.startInfo!.generation);
+    expect(stopped).not.toContain(alpha.startInfo!.generation);
+    get().selectRuntime(alpha.activeRuntimeId);
+    expect(get().startInfo?.generation).toBe(alpha.startInfo?.generation);
+    expect(get().session?.model?.id).toBe("alpha");
+  } finally {
+    for (const entry of get().openSessions.filter((session) => session.remote)) {
+      get().selectRuntime(entry.id);
+      await get().disconnect();
+    }
+    get().selectRuntime(local.activeRuntimeId);
+  }
+  expect(get().remote).toBeUndefined();
+  expect(storage.get("ompd:lastRemote")).toBeUndefined();
 });

@@ -31,6 +31,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const updatePreferences = useAppStore((state) => state.updatePreferences);
   const restart = useAppStore((state) => state.restart);
   const cwd = useAppStore((state) => state.cwd);
+  const remote = useAppStore((state) => state.remote);
   const session = useAppStore((state) => state.session);
   const startInfo = useAppStore((state) => state.startInfo);
   const protocolVersion = useAppStore((state) => state.protocolVersion);
@@ -38,7 +39,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const disconnect = useAppStore((state) => state.disconnect);
   const [draft, setDraft] = useState<Preferences>(loadPreferences);
   const [applyBusy, setApplyBusy] = useState(false);
-  const [section, setSection] = useState<SettingsSection>("native");
+  const [section, setSection] = useState<SettingsSection>(remote ? "desktop" : "native");
   const themeId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -49,7 +50,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   async function applyAndRestart() {
     const { binary, extraArgs, model, theme } = draft;
     updatePreferences({ binary, extraArgs, model, theme });
-    if (!cwd) {
+    if (!cwd || remote) {
       onClose();
       return;
     }
@@ -113,17 +114,18 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           </div>
           <section id="settings-native" aria-labelledby="settings-section-title" hidden={section !== "native"} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="px-3 py-3">
-              <NativeSettings active={section === "native"} />
+              {remote ? <p className="text-xs text-muted-foreground">Configure Oh My Pi on {remote.destination}.</p>
+                : <NativeSettings active={section === "native"} />}
             </div>
           </section>
 
           <section id="settings-desktop" aria-labelledby="settings-section-title" hidden={section !== "desktop"} className="@container min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="grid divide-y @min-[48rem]:grid-cols-2 @min-[48rem]:divide-x @min-[48rem]:divide-y-0">
               <div className="@container min-w-0 space-y-2 p-3">
-                <h3 className="text-xs font-medium">Launch preferences</h3>
-                <p className="text-xs text-muted-foreground">Save &amp; restart applies these preferences and preserves the current session.</p>
+                <h3 className="text-xs font-medium">{remote ? "Appearance" : "Launch preferences"}</h3>
+                {!remote && <p className="text-xs text-muted-foreground">Save &amp; restart applies these preferences and preserves the current session.</p>}
                 <div className="divide-y border-y">
-                  {launchFields.map(({ key, id, label, hint, placeholder }) => (
+                  {!remote && launchFields.map(({ key, id, label, hint, placeholder }) => (
                     <div key={key} className={launchRowClass}>
                       <div className="space-y-1">
                         <Label htmlFor={id} className="text-xs">{label}</Label>
@@ -152,9 +154,10 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                   <p className="text-xs text-muted-foreground">Current agent process and session.</p>
                   <dl className="divide-y border-y text-xs">
                     {[
+                      ...(remote ? [["SSH host", remote.destination], ["Remote workspace", cwd ?? "—"]] : []),
                       ["Command", startInfo?.program ?? "—"],
                       ["Arguments", startInfo?.args.join(" ") ?? "—"],
-                      ["PID / generation", startInfo ? `${startInfo.pid} / ${startInfo.generation}` : "—"],
+                      [remote ? "SSH PID / generation" : "PID / generation", startInfo ? `${startInfo.pid} / ${startInfo.generation}` : "—"],
                       ["Protocol", protocolVersion !== undefined ? `v${protocolVersion} → v2 frames` : "—"],
                       ["Session file", session?.sessionFile ?? "Unsaved"],
                     ].map(([label, value]) => (
@@ -165,9 +168,9 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                     ))}
                   </dl>
                   <div className="flex flex-wrap gap-2">
-                    <Button variant="ghost" size="sm" className="text-xs" onClick={() => void openSessionsFolder()}>
+                    {!remote && <Button variant="ghost" size="sm" className="text-xs" onClick={() => void openSessionsFolder()}>
                       <FolderCog aria-hidden="true" className="size-3.5" /> Sessions folder
-                    </Button>
+                    </Button>}
                     <Button
                       variant="ghost"
                       size="sm"
@@ -185,6 +188,10 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                     >
                       <Square aria-hidden="true" className="size-3 fill-current" /> Stop agent
                     </Button>
+                    {remote && <Button variant="ghost" size="sm" className="text-xs" disabled={applyBusy} onClick={async () => {
+                      setApplyBusy(true);
+                      try { await restart(); } finally { setApplyBusy(false); }
+                    }}>Reconnect</Button>}
                   </div>
                 </div>
 
@@ -211,7 +218,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                 </Button>
                 <Button size="sm" className="text-xs" onClick={() => void applyAndRestart()} disabled={applyBusy}>
                   {applyBusy ? <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" /> : <Save aria-hidden="true" className="size-3.5" />}
-                  Save &amp; restart
+                  {remote ? "Save" : "Save & restart"}
                 </Button>
               </> : <Button size="sm" disabled={!cwd || applyBusy} onClick={async () => {
                 setApplyBusy(true);

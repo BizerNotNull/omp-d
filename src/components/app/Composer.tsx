@@ -93,6 +93,9 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
   const applyingPlan = useAppStore((state) => Boolean(state.statusMarks["ompd:plan-applying"]));
   const branching = useAppStore((state) => state.branching);
   const status = useAppStore((state) => state.status);
+  const remote = useAppStore((state) => state.remote);
+  const connectionError = useAppStore((state) => state.error);
+  const connectionDetails = useAppStore((state) => remote && (status === "error" || status === "stopped") ? state.diagnostics : undefined);
   const commands = useAppStore((state) => state.commands);
   const queue = useAppStore((state) => state.queue);
   const editorToken = useAppStore((state) => state.editorToken);
@@ -117,7 +120,8 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
     const paths: string[] = [];
     const imagePaths: string[] = [];
     for (const path of event.paths) {
-      (/\.(?:png|jpe?g|gif|webp)$/i.test(path) ? imagePaths : paths).push(path);
+      if (/\.(?:png|jpe?g|gif|webp)$/i.test(path)) imagePaths.push(path);
+      else if (!remote) paths.push(path);
     }
     insertFilePaths(paths);
     editorRef.current?.focus();
@@ -297,17 +301,18 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
   if (status !== "ready" && status !== "starting") {
     return (
       <div className="border-t bg-background/90 py-3 backdrop-blur">
-        <div className="conversation-lane flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 text-sm">
-          <span className="text-muted-foreground">
-            {status === "error"
-              ? useAppStore.getState().error ?? "The agent failed to start."
-              : status === "stopped"
-                ? "The agent process is not running."
+        <div className="conversation-lane flex items-start justify-between gap-3 rounded-xl border bg-card px-4 py-3 text-sm">
+          <div role={status === "error" ? "alert" : undefined} className="min-w-0 wrap-break-word text-muted-foreground">
+            {status === "error" ? connectionError ?? "The agent failed to start."
+              : status === "stopped" ? (remote ? connectionError ?? "The SSH agent is not running." : "The agent process is not running.")
                 : "Open a project to start a session."}
-          </span>
+            {!!connectionDetails?.length && <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap text-xs">
+              {connectionDetails.filter((line) => !line.startsWith("startup_")).slice(-4).join("\n")}
+            </pre>}
+          </div>
           {(status === "stopped" || status === "error") && (
             <Button size="sm" onClick={() => void restart()}>
-              Restart agent
+              {remote ? "Reconnect" : "Restart agent"}
             </Button>
           )}
         </div>
@@ -415,7 +420,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
             />
             <div className="flex flex-wrap items-center gap-1.5 px-2 pb-2 @max-[10rem]:px-0.5">
               <span className="min-w-0 flex-1 truncate pl-1.5 text-[10px] text-muted-foreground/70 @max-[18rem]:basis-full">
-                {canDrop && draggingFiles ? "Drop to reference files or attach images" : readingDroppedImages ? "Loading dropped images…" : status === "starting" ? "Starting omp… You can write while it loads." : localExecution ? "Running command…" : execution ? execution.kind === "python" ? "Python" : "Shell" : busy ? "agent is working" : draft.startsWith("/") ? "slash command" : "Enter to send · Shift+Enter newline"}
+                {canDrop && draggingFiles ? (remote ? "Drop to attach images" : "Drop to reference files or attach images") : readingDroppedImages ? "Loading dropped images…" : status === "starting" ? "Starting omp… You can write while it loads." : localExecution ? "Running command…" : execution ? execution.kind === "python" ? "Python" : "Shell" : busy ? "agent is working" : draft.startsWith("/") ? "slash command" : "Enter to send · Shift+Enter newline"}
               </span>
               <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
                 {images.length > 0 && (
@@ -423,7 +428,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
                     <ImagePlus className="size-3" /> {images.length}
                   </span>
                 )}
-                <ComposerGitStatus active={active} />
+                {!remote && <ComposerGitStatus active={active} />}
                 <ComposerModelControls onOpenModels={onOpenModels} />
                 <div className="flex shrink-0 items-center gap-1.5">
                   {(busy || localExecution) && (
@@ -463,6 +468,7 @@ function ComposerModelControls({ onOpenModels }: { onOpenModels: () => void }) {
   const level = useAppStore((state) => state.session?.thinkingLevel ?? "off");
   const levels = useAppStore((state) => state.thinkingLevels);
   const setThinkingLevel = useAppStore((state) => state.setThinkingLevel);
+  const thinkingLabel = useAppStore((state) => state.remote ? "Thinking level" : "Global thinking level");
 
   return (
     <>
@@ -475,7 +481,7 @@ function ComposerModelControls({ onOpenModels }: { onOpenModels: () => void }) {
 
       <DropdownMenu>
         <DropdownMenuTrigger render={
-          <Button variant="ghost" size="sm" className={modelControlClass} aria-label={`Global thinking level: ${level}`} title={`Global thinking level: ${level}`} />
+          <Button variant="ghost" size="sm" className={modelControlClass} aria-label={`${thinkingLabel}: ${level}`} title={`${thinkingLabel}: ${level}`} />
         }>
           <Brain aria-hidden="true" className="size-3.5 @min-[22rem]:hidden" />
           <span className="capitalize @max-[22rem]:hidden">{level}</span>
@@ -483,7 +489,7 @@ function ComposerModelControls({ onOpenModels }: { onOpenModels: () => void }) {
         </DropdownMenuTrigger>
         <DropdownMenuContent side="top" align="end" className="w-44">
           <DropdownMenuGroup>
-            <DropdownMenuLabel>Global thinking level</DropdownMenuLabel>
+            <DropdownMenuLabel>{thinkingLabel}</DropdownMenuLabel>
             <DropdownMenuSeparator />
             {levels.length ? (
               <DropdownMenuRadioGroup value={level} onValueChange={(value) => void setThinkingLevel(value)}>

@@ -44,7 +44,7 @@ for frontend-only hot reload.
 
 Choose **Connect over SSH** on the welcome screen or from the project selector.
 Enter `user@host` or an SSH config alias and the workspace's absolute path on
-the remote machine. For a custom port or jump host, use an alias in `~/.ssh/config`.
+the remote machine, or browse the host's folders for it. For a custom port or jump host, use an alias in `~/.ssh/config`.
 If `omp` is not on the remote account's non-interactive `PATH`, enter its
 absolute executable path.
 
@@ -55,11 +55,17 @@ unknown host keys or prompt for passwords. It starts a separate remote `omp`
 process for each session and uses its remote credentials and configuration.
 
 Local and SSH sessions can run at the same time. Remote session files stay on
-the host. Use `/resume <session ID or absolute path>` to open an existing remote
-session; the app remembers the last selected workspace and saved session.
+the host. Search saved sessions in the SSH workspace sidebar, or use
+`/resume <session ID or absolute path>` to open one directly. The app remembers
+the last selected workspace and saved session, and lists recent SSH workspaces
+in the project selector so returning to a host does not require retyping it.
 Reconnect starts a new process and restores the saved conversation, not a
-running turn or an existing TUI. The local Git inspector, embedded terminal,
-file opening, and provider settings are not available for an SSH workspace.
+running turn or an existing TUI. **SSH terminal** opens a separate remote shell
+in the workspace, and the Inspector shows Git changes read from the host. Both
+use the same trusted SSH host. Git changes cannot be staged or committed over
+SSH; use the SSH terminal. File links in agent output open a read-only remote
+preview, and Settings reads and writes the host's global omp configuration.
+Provider sign-in and local file opening stay unavailable for an SSH workspace.
 
 ## Build
 
@@ -73,7 +79,8 @@ The bundled app expects `omp` on `PATH` unless **Desktop & runtime** in Settings
 
 Open Settings from the toolbar, `Ctrl+,` (`Cmd+,` on macOS), or `/settings`.
 The **Oh My Pi** section reads every option exposed by `omp config list --json`,
-including options outside the TUI's usual tabs. Save writes to native global
+including options outside the TUI's usual tabs; for an SSH workspace that
+command and its writes run on the host. Save writes to native global
 `config.yml`; Reset removes that global override without changing project
 configuration. Reload discards unsaved drafts. Restart the agent after saving
 to apply changes to the running session. Terminal appearance options configure

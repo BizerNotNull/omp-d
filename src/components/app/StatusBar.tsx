@@ -63,15 +63,15 @@ export function StatusBar({ terminalOpen, onToggleTerminal }: { terminalOpen: bo
       )}
 
       <span className="ml-auto flex items-center gap-3">
-        {!remote && <button
+        <button
           type="button"
           className={cn("flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent hover:text-foreground", terminalOpen && "bg-accent text-foreground")}
           onClick={onToggleTerminal}
           aria-pressed={terminalOpen}
           title="Toggle terminal (Ctrl+` / Cmd+`)"
         >
-          <Terminal className="size-3" /> Terminal
-        </button>}
+          <Terminal className="size-3" /> {remote ? "SSH terminal" : "Terminal"}
+        </button>
         {session?.sessionId && (
           <span className="hidden font-mono text-[9px] text-muted-foreground/60 md:inline">
             {session.sessionId.slice(0, 10)}

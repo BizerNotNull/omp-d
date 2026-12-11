@@ -18,11 +18,13 @@ import type {
   Model,
   NavigateTreeResult,
   RemoteHost,
+  RemoteSessionPage,
   PromptResultFrame,
   RpcCommand,
   RpcFrame,
   RpcSessionState,
   SessionStats,
+  SessionCursor,
   SessionListing,
   SessionTree,
   SessionEntries,
@@ -35,6 +37,7 @@ import type {
 } from "./types";
 import { firstLine, imageBlocks, stripPrivateUse } from "./format";
 import { formatPathReferences } from "./file-reference";
+import { rememberRecentRemote } from "./recent-remote";
 import { parseLocalExecution, pythonShellCommand, type LocalExecution } from "./local-execution";
 import type { RetryProgress } from "./transcript";
 
@@ -225,6 +228,7 @@ interface AppState {
   forkMessage: (entryId: string, text: string) => Promise<boolean>;
   switchBranch: (entryId: string) => Promise<boolean>;
   loadSessions: () => Promise<void>;
+  listRemoteSessions: (query: string, cursor?: SessionCursor) => Promise<RemoteSessionPage>;
 
   prompt: (behavior?: "followUp", command?: "/commit") => Promise<void>;
   abort: () => Promise<void>;
@@ -294,6 +298,7 @@ let refreshing: Promise<void> | undefined;
 let refreshAgain = false;
 let refreshRequest = 0;
 let gitRefreshKey: string | undefined;
+let gitRefreshAt = 0;
 let conversationRevision = 0;
 let lastErrorTimestamp: number | undefined;
 let latestRetryProgress: RetryProgress | undefined;
@@ -301,6 +306,8 @@ let promptSequence = 0;
 let treeRequest = 0;
 let treeWarningGeneration: number | undefined;
 let workspaceQuerySeq = 0;
+let remoteHistorySequence = 0;
+const remoteHistoryReplies = new Map<string, { text?: string }>();
 let planReviewSequence = 0;
 let subagentSubscriptionGeneration: number | undefined;
 let subagentRefresh: Promise<void> | undefined;
@@ -512,6 +519,8 @@ const runtime = create<AppState>()((set, get) => ({
     };
     ++conversationRevision;
     attemptedDefaults = undefined;
+    gitRefreshKey = undefined;
+    gitRefreshAt = 0;
     pythonInterpreter = undefined;
     subagentRefresh = undefined;
     subagentSubscriptionGeneration = undefined;
@@ -807,14 +816,18 @@ const runtime = create<AppState>()((set, get) => ({
 
   refreshGitStatus: async () => {
     const { cwd, status } = get();
-    if (remote || !cwd || status !== "ready") return;
+    if (!cwd || status !== "ready") return;
+    // A remote status opens an SSH connection; repeated prompt-time refreshes
+    // reuse the recent answer instead of reconnecting each time.
+    if (remote && Date.now() - gitRefreshAt < 3000) return;
     const ticket = connectTicket;
-    const key = `${ticket}:${cwd}`;
+    const key = `${ticket}:${cwd}:${remote?.destination ?? ""}`;
     if (gitRefreshKey === key) return;
     gitRefreshKey = key;
     try {
-      const gitStatus = await invoke<GitStatus | null>("git_status", { cwd });
+      const gitStatus = await invoke<GitStatus | null>("git_status", { cwd, remote });
       if (ticket === connectTicket && get().cwd === cwd && get().status === "ready") {
+        gitRefreshAt = Date.now();
         set({ gitStatus, gitStatusError: undefined });
         if (activeRuntime === runtime) {
           const navigation = useSessionNavigation.getState();
@@ -895,6 +908,42 @@ const runtime = create<AppState>()((set, get) => ({
   loadSessions: async () => {
     if (remote || activeRuntime !== runtime) return;
     await useSessionNavigation.getState().refresh();
+  },
+
+  listRemoteSessions: async (query, cursor) => {
+    const { cwd, status } = get();
+    if (!remote || status !== "ready") throw new Error("Connect to the SSH host to load sessions.");
+    const generation = omp.generation;
+    const ticket = String(++remoteHistorySequence);
+    const reply: { text?: string } = {};
+    remoteHistoryReplies.set(ticket, reply);
+    try {
+      const args = encodeURIComponent(JSON.stringify({ query: query.slice(0, 200), cursor }));
+      await omp.send({
+        type: "prompt",
+        id: `ompd-workspace-history-${ticket}`,
+        message: `/ompd-workspace history ${ticket} ${args}`,
+      }, { timeoutMs: 15_000 });
+      if (generation !== omp.generation || cwd !== get().cwd || get().status !== "ready") {
+        throw new Error("SSH workspace changed while loading sessions.");
+      }
+      if (!reply.text) throw new Error("The SSH agent did not return session history.");
+      const page: unknown = JSON.parse(reply.text);
+      if (isRecord(page) && typeof page.error === "string") throw new Error(page.error);
+      if (!isRecord(page) || !Array.isArray(page.sessions) || page.sessions.some((row: unknown) =>
+        !isRecord(row) || typeof row.path !== "string" || !row.path.startsWith("/") ||
+        typeof row.cwd !== "string" || !row.cwd.startsWith("/") || typeof row.sessionId !== "string" ||
+        !Number.isFinite(row.modifiedMs) || !Number.isFinite(row.size) ||
+        (row.title != null && typeof row.title !== "string") ||
+        (row.preview != null && typeof row.preview !== "string")) ||
+        (page.nextCursor !== undefined && (!isRecord(page.nextCursor) ||
+          typeof page.nextCursor.path !== "string" || !Number.isFinite(page.nextCursor.modifiedMs)))) {
+        throw new Error("The SSH agent returned invalid session history.");
+      }
+      return { sessions: page.sessions, nextCursor: page.nextCursor as SessionCursor | undefined };
+    } finally {
+      remoteHistoryReplies.delete(ticket);
+    }
   },
 
   closeBtw: () => set({ btwView: undefined }),
@@ -1767,6 +1816,11 @@ function handleExtensionRequest(request: ExtensionUIRequest, set: SetState, get:
       return;
     }
     case "setStatus": {
+      if (request.statusKey.startsWith("ompd:session-history:")) {
+        const reply = remoteHistoryReplies.get(request.statusKey.slice("ompd:session-history:".length));
+        if (reply) reply.text = request.statusText;
+        return;
+      }
       if (request.statusKey === "ompd:python") {
         pythonInterpreter = request.statusText;
         return;
@@ -1846,7 +1900,11 @@ function handleExtensionRequest(request: ExtensionUIRequest, set: SetState, get:
       get().setEditorText(request.text);
       return;
     case "open_url":
-      if (!remote) void openUrl(request.url).catch((error) => pushToast(set, "warning", `Could not open link: ${describeError(error)}`));
+      // The agent runs on the SSH host; web links still open in the local
+      // browser, matching how remote chat links behave. Other schemes may
+      // address host-only handlers, so they stay ignored.
+      if (remote && !/^https?:\/\//i.test(request.url)) return;
+      void openUrl(request.url).catch((error) => pushToast(set, "warning", `Could not open link: ${describeError(error)}`));
       return;
     case "cancel":
       set((state) => ({ dialogs: state.dialogs.filter((dialog) => dialog.id !== request.targetId) }));
@@ -1990,7 +2048,7 @@ function publishRuntimes() {
     path || store.getState().remote || hasSessionActivity(store.getState())).map(([id, { store, path }]): OpenSession => {
     const state = store.getState();
     const sessionPath = state.session?.sessionFile ?? path;
-    const pathKey = sessionPathKey(sessionPath);
+    const pathKey = state.remote ? undefined : sessionPathKey(sessionPath);
     return {
       id,
       sessionId: state.session?.sessionId,
@@ -1998,20 +2056,25 @@ function publishRuntimes() {
       cwd: state.cwd,
       remote: state.remote,
       title: sessionTitle(state.session),
-      modifiedMs: Math.max(runtimeModifiedTimes.get(id) ?? 0,
-        (state.remote ? 0 : sessionListing?.sessions.find((session) => sessionPathKey(session.path) === pathKey)?.modifiedMs ?? 0)),
+      modifiedMs: Math.max(runtimeModifiedTimes.get(id) ?? 0, state.remote ? 0 :
+        sessionListing?.sessions.find((session) => sessionPathKey(session.path) === pathKey)?.modifiedMs ?? 0),
       busy: state.busy || Boolean(state.localExecution || state.session?.hasPendingAsyncWork),
       dialogs: state.dialogs.length,
       status: state.status,
     };
   });
-  publishActiveRuntime(activeRuntime.getState(), openSessions);
   const active = activeRuntime.getState();
+  publishActiveRuntime(active, openSessions);
+  persistActiveRuntime(active);
+}
+
+function persistActiveRuntime(active: AppState) {
   if (active.remote) {
     discardSpare();
     if (active.cwd && active.status === "ready" && !active.hydrating) {
       const path = hasSessionActivity(active) ? active.session?.sessionFile : undefined;
       localStorage.setItem(LAST_REMOTE_KEY, JSON.stringify({ cwd: active.cwd, remote: active.remote, path }));
+      rememberRecentRemote(active.cwd, active.remote);
     }
     return;
   }
@@ -2061,12 +2124,20 @@ function subscribeRuntime(runtime: RuntimeStore) {
 
 subscribeRuntime(activeRuntime);
 
-function selectRuntime(id: number) {
+function selectRuntime(id: number, added = false) {
   const entry = runtimes.get(id);
   if (!entry) return;
+  const previous = activeRuntime.getState();
   activeRuntime = entry.store;
-  publishRuntimes();
-  const state = activeRuntime.getState();
+  const state = entry.store.getState();
+  if (previous.remote && state.remote && !added) {
+    if (state === previous) return;
+    // Switching among open SSH sessions changes selection, not sidebar summaries.
+    publishActiveRuntime(state);
+    persistActiveRuntime(state);
+  } else {
+    publishRuntimes();
+  }
   document.title = `${sessionTitle(state.session)} — omp-d`;
   const navigation = useSessionNavigation.getState();
   if (state.status === "ready" && !navigation.switchingProject && !navigation.switchingWorktree && !navigation.sessionsLoading) void state.loadSessions();
@@ -2077,13 +2148,14 @@ function sameHost(left?: RemoteHost, right?: RemoteHost): boolean {
 }
 
 function findRuntimeBySession(path: string, remote?: RemoteHost) {
-  return [...runtimes.values()].find((entry) => {
+  const pathKey = remote ? path : sessionPathKey(path);
+  for (const entry of runtimes.values()) {
     const state = entry.store.getState();
-    if (!sameHost(state.remote, remote)) return false;
+    if (!sameHost(state.remote, remote)) continue;
     const savedPath = state.session?.sessionFile ?? entry.path;
-    return remote ? savedPath === path || state.session?.sessionId === path
-      : sessionPathKey(savedPath) === sessionPathKey(path);
-  });
+    if (remote ? savedPath === pathKey || state.session?.sessionId === pathKey
+      : sessionPathKey(savedPath) === pathKey) return entry;
+  }
 }
 
 function readLastRemote(): { remote: RemoteHost; cwd: string; path?: string } | undefined {
@@ -2131,7 +2203,7 @@ async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "d
   runtimes.set(id, { store, path });
   if (remote) store.setState({ cwd });
   subscribeRuntime(store);
-  selectRuntime(id);
+  selectRuntime(id, true);
   if (!spare) await store.getState().connect(cwd);
   if (!remote && activeRuntime === store && store.getState().status === "ready") prewarmRuntime(cwd, preferences);
   return store;

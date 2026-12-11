@@ -25,8 +25,10 @@ import { sessionPathKey, useSessionNavigation } from "@/lib/omp/navigation";
 import { stripAnsi } from "@/lib/omp/format";
 import { InspectorDetail } from "./InspectorDetail";
 import { useInspectorData, type InspectorSelection } from "@/lib/omp/inspector-data";
+import type { TerminalTarget } from "@/lib/terminal/session";
 
 const TerminalPanel = lazy(() => import("./TerminalPanel").then((module) => ({ default: module.TerminalPanel })));
+type TerminalKind = "local" | "ssh";
 
 interface PendingGitAction {
   cwd: string;
@@ -48,7 +50,7 @@ export function AppShell() {
   const switchingWorktree = useSessionNavigation((state) => state.switchingWorktree);
   const workspaceKey = sessionPathKey(cwd);
   const workspacePending = switchingWorktree ? sessionPathKey(switchingWorktree) !== workspaceKey : Boolean(switchingProject);
-  const inspectorCwd = remote ? undefined : switchingWorktree ?? (switchingProject ? undefined : cwd);
+  const inspectorCwd = remote ? cwd : switchingWorktree ?? (switchingProject ? undefined : cwd);
   const conversationLoading = workspacePending || hydrating || branching;
   const theme = useAppStore((state) => state.preferences.theme);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -61,17 +63,20 @@ export function AppShell() {
   const [usageOpen, setUsageOpen] = useState(false);
   const [authRevision, setAuthRevision] = useState(0);
   const usage = usePlanUsage(inspectorCwd, preferences.binary, preferences.extraArgs, authRevision, usageOpen);
-  const [terminalOpen, setTerminalOpen] = useState(false);
-  const [terminalWorkspace, setTerminalWorkspace] = useState<string>();
-  const terminalVisible = !remote && terminalOpen && terminalWorkspace === cwd;
+  const [terminals, setTerminals] = useState<Partial<Record<TerminalKind, TerminalTarget & { open: boolean }>>>({});
+  const destination = remote?.destination;
+  const terminalKind: TerminalKind = remote ? "ssh" : "local";
+  const activeTerminal = terminals[terminalKind];
+  const terminalMatches = activeTerminal?.cwd === cwd && activeTerminal?.destination === destination;
+  const terminalVisible = terminalMatches && Boolean(activeTerminal?.open);
   const [gitRevision, setGitRevision] = useState(0);
   const [gitPending, setGitPending] = useState(false);
   const gitRunning = useRef(false);
   const [gitAction, setGitAction] = useState<PendingGitAction>();
-  const inspector = useInspectorData(inspectorCwd, workspacePending, gitRevision);
+  const inspector = useInspectorData(inspectorCwd, workspacePending, gitRevision, remote);
   const inspectorWorkspace = sessionPathKey(inspectorCwd);
   const canAgentCommit = useAppStore(canCommitSession);
-  const gitDisabled = gitPending || workspacePending || !inspector.gitRoot;
+  const gitDisabled = Boolean(remote) || gitPending || workspacePending || !inspector.gitRoot;
   const action = gitAction?.workspace === inspectorWorkspace && gitAction?.runtime === activeRuntimeId ? gitAction : undefined;
   const [inspection, setInspection] = useState<{ runtime: number; workspace: string; session?: string; selection: InspectorSelection }>();
   let selection: InspectorSelection | undefined;
@@ -146,12 +151,14 @@ export function AppShell() {
     }
   }
 
-  function toggleTerminal() {
-    if (!cwd || remote) return;
-    if (conversationLoading) return;
-    setTerminalWorkspace(cwd);
-    setTerminalOpen(!terminalVisible);
-  }
+  const toggleTerminal = useCallback(() => {
+    if (!cwd || conversationLoading) return;
+    setTerminals((current) => {
+      const target = current[terminalKind];
+      const same = target?.cwd === cwd && target.destination === destination;
+      return { ...current, [terminalKind]: { cwd, destination, open: !same || !target.open } };
+    });
+  }, [cwd, destination, terminalKind, conversationLoading]);
 
   useEffect(() => {
     void bootstrap();
@@ -174,15 +181,12 @@ export function AppShell() {
         openSettings();
       } else if (!settingsOpen && (event.ctrlKey || event.metaKey) && event.code === "Backquote" && !event.altKey) {
         event.preventDefault();
-        if (cwd && !remote && !conversationLoading) {
-          setTerminalWorkspace(cwd);
-          setTerminalOpen((open) => terminalWorkspace !== cwd || !open);
-        }
+        toggleTerminal();
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cwd, remote, terminalWorkspace, conversationLoading, openSettings, settingsOpen]);
+  }, [toggleTerminal, openSettings, settingsOpen]);
 
   function closePanel() {
     setUsageOpen(false);
@@ -208,7 +212,7 @@ export function AppShell() {
     const app = useAppStore.getState();
     if (app.remote) {
       if (query) void app.switchSession(query);
-      else app.notify("info", "Use /resume <session ID or absolute path> on the SSH host.");
+      else sessionSearchRef.current?.focus();
       return;
     }
     const path = sessionPathKey(query);
@@ -242,7 +246,7 @@ export function AppShell() {
       <div className={settingsOpen ? "hidden" : "flex h-full w-full flex-col bg-background text-foreground"}>
         {!settingsOpen && <WindowTitleBar
           onOpenSettings={openSettings}
-          actions={cwd && !remote && !modelsOpen && !conversationLoading && (
+          actions={cwd && !modelsOpen && !conversationLoading && (
             <Button variant="ghost" size="icon-sm"
               className={cn("size-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground", panelOpen && "bg-muted text-foreground")}
               onClick={() => panelOpen ? closePanel() : setPanelOpen(true)}
@@ -266,16 +270,21 @@ export function AppShell() {
               <ChatView key={`chat-${activeRuntimeId}`} />
               <Composer key={`composer-${activeRuntimeId}`} active={!modelsOpen && !settingsOpen && !selection && !conversationLoading} onOpenModels={openModels} onOpenSettings={openSettings} onOpenUsage={openUsage} onResume={resumeSession} />
             </div>
-            {terminalWorkspace && (remote || terminalWorkspace === cwd) && (
-              <Suspense fallback={terminalVisible && !settingsOpen && !conversationLoading ? <div role="status" className="flex items-center gap-2 border-t p-3 text-xs text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />Loading terminal…</div> : null}>
-                <TerminalPanel key={terminalWorkspace} cwd={terminalWorkspace} open={terminalVisible && !settingsOpen && !modelsOpen && !conversationLoading} onHide={() => setTerminalOpen(false)} />
-              </Suspense>
-            )}
+            {(["local", "ssh"] as const).map((kind) => {
+              const target = terminals[kind];
+              const selected = kind === terminalKind;
+              if (!target || (selected && !terminalMatches)) return null;
+              const visible = selected && terminalVisible && !settingsOpen && !modelsOpen && !conversationLoading;
+              return <Suspense key={JSON.stringify([kind, target.destination, target.cwd])} fallback={visible ? <div role="status" className="flex items-center gap-2 border-t p-3 text-xs text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />Loading terminal…</div> : null}>
+                <TerminalPanel target={target} open={visible} onHide={() => setTerminals((current) =>
+                  current[kind] === target ? { ...current, [kind]: { ...target, open: false } } : current)} />
+              </Suspense>;
+            })}
           </main>
-          {panelOpen && !remote && !modelsOpen && (
+          {panelOpen && !modelsOpen && (
             <RightPanel data={inspector} onInspect={inspect} onClose={closePanel}
               gitDisabled={gitDisabled} gitPending={gitPending} agentCommitDisabled={!canAgentCommit} onGitAction={requestGitAction}
-              planUsage={inspectorCwd && <PlanUsagePopover usage={usage} provider={inspector.session?.model?.provider} open={usageOpen} onOpenChange={setUsageOpen} />} />
+              planUsage={!remote && inspectorCwd && <PlanUsagePopover usage={usage} provider={inspector.session?.model?.provider} open={usageOpen} onOpenChange={setUsageOpen} />} />
           )}
         </div>}
         {cwd && <StatusBar terminalOpen={terminalVisible} onToggleTerminal={toggleTerminal} />}

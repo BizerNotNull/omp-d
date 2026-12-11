@@ -600,6 +600,11 @@ export interface SessionCursor {
   path: string;
 }
 
+export interface RemoteSessionPage {
+  sessions: SessionSummary[];
+  nextCursor?: SessionCursor;
+}
+
 export interface ProcessEvent {
   kind: "started" | "eof" | "exit" | "error" | "stopped";
   exitCode?: number | null;

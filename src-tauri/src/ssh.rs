@@ -6,10 +6,7 @@ pub struct RemoteHost {
     pub binary: Option<String>,
 }
 
-/// The command string is interpreted by the remote account's POSIX login shell,
-/// not by a local shell. Keep the workspace and executable as distinct arguments.
-pub fn launch(host: &RemoteHost, cwd: &str) -> Result<(Vec<String>, String), String> {
-    let destination = host.destination.as_str();
+fn connection_args(destination: &str, cwd: &str, tty: bool) -> Result<Vec<String>, String> {
     let (user, hostname) = destination.split_once('@').unwrap_or(("", destination));
     let name_char = |ch: u8| ch.is_ascii_alphanumeric() || matches!(ch, b'.' | b'_' | b'-');
     if hostname.is_empty() || hostname.starts_with('-') || destination.starts_with('-')
@@ -21,19 +18,28 @@ pub fn launch(host: &RemoteHost, cwd: &str) -> Result<(Vec<String>, String), Str
     if !cwd.starts_with('/') || cwd.chars().any(char::is_control) {
         return Err("Enter an absolute path to the remote workspace.".into());
     }
+    Ok([
+        if tty { "-tt" } else { "-T" }, "-a", "-x", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none", "-o", "ConnectTimeout=10",
+        "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", destination,
+    ].into_iter().map(str::to_owned).collect())
+}
+
+/// The command string is interpreted by the remote account's POSIX login shell,
+/// not by a local shell. Keep the workspace and executable as distinct arguments.
+fn enter_workspace(cwd: &str) -> String {
+    format!("CDPATH= cd -P {cwd} || {{ printf 'omp-d: remote workspace not found: %s\\n' {cwd} >&2; exit 1; }}", cwd = quote(cwd))
+}
+
+pub fn launch(host: &RemoteHost, cwd: &str) -> Result<(Vec<String>, String), String> {
+    let args = connection_args(&host.destination, cwd, false)?;
     let binary = host.binary.as_deref().unwrap_or("omp");
     if binary.is_empty() || binary.starts_with('-') || binary.chars().any(char::is_control) {
         return Err("Enter a remote omp executable name or path.".into());
     }
-
-    let args = [
-        "-T", "-a", "-x", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-        "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none", "-o", "ConnectTimeout=10",
-        "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", destination,
-    ].into_iter().map(str::to_owned).collect();
     let extension = include_str!("workspace-extension.mjs").replace("\r\n", "\n");
     let script = format!(
-        "CDPATH= cd -P {cwd} || exit\n\
+        "{enter}\n\
          dir=$(mktemp -d) || exit\n\
          trap 'rm -f \"$dir/workspace.mjs\"; rmdir \"$dir\"' EXIT\n\
          trap 'exit 1' HUP INT TERM\n\
@@ -41,8 +47,26 @@ pub fn launch(host: &RemoteHost, cwd: &str) -> Result<(Vec<String>, String), Str
          {extension}\n\
          OMPD_WORKSPACE_EXTENSION\n\
          {binary} --mode rpc-ui --cwd \"$PWD\" --extension \"$dir/workspace.mjs\"",
-        cwd = quote(cwd), binary = quote(binary),
+        enter = enter_workspace(cwd), binary = quote(binary),
     );
+    Ok((args, script))
+}
+
+pub fn terminal(destination: &str, cwd: &str) -> Result<(Vec<String>, String), String> {
+    let args = connection_args(destination, cwd, true)?;
+    let script = format!("{}; exec \"${{SHELL:-/bin/sh}}\" -i", enter_workspace(cwd));
+    Ok((args, script))
+}
+
+/// A non-interactive remote command for the already validated host and workspace.
+/// Arguments are quoted individually; the remote login shell never parses them.
+pub fn command(destination: &str, cwd: &str, command: &[String]) -> Result<(Vec<String>, String), String> {
+    let args = connection_args(destination, cwd, false)?;
+    if command.is_empty() {
+        return Err("A remote command is required.".into());
+    }
+    let command = command.iter().map(|arg| quote(arg)).collect::<Vec<_>>().join(" ");
+    let script = format!("{}; exec {command}", enter_workspace(cwd));
     Ok((args, script))
 }
 
@@ -68,6 +92,38 @@ mod tests {
         for cwd in ["", "~/project", "C:\\work", "/project\nfoo", "/work\0dir"] {
             assert!(launch(&host, cwd).is_err(), "{cwd:?}");
         }
+    }
+
+    #[test]
+    fn terminal_requests_a_tty_and_preserves_host_checks_and_literal_cwd() {
+        let (args, command) = terminal("ops@host", "/work/it's; $(literal)").unwrap();
+        assert_eq!(args.first().map(String::as_str), Some("-tt"));
+        assert_eq!(args.last().map(String::as_str), Some("ops@host"));
+        assert!(args.iter().any(|arg| arg == "StrictHostKeyChecking=yes"));
+        assert!(args.iter().any(|arg| arg == "BatchMode=yes"));
+        assert!(command.starts_with("CDPATH= cd -P '/work/it'\"'\"'s; $(literal)' || { printf"));
+        assert!(command.ends_with("exec \"${SHELL:-/bin/sh}\" -i"));
+        assert!(terminal("-host", "/work").is_err());
+        assert!(terminal("host", "relative").is_err());
+    }
+
+    #[test]
+    fn remote_command_arguments_stay_single_quoted_values() {
+        let args = ["git".to_owned(), "diff".to_owned(), "--".to_owned(), "a b;$(touch /tmp/x)'quote".to_owned()];
+        let (_, script) = command("host", "/work", &args).unwrap();
+        assert!(script.ends_with("exec 'git' 'diff' '--' 'a b;$(touch /tmp/x)'\"'\"'quote'"));
+    }
+
+    #[test]
+    fn missing_workspace_reports_a_clear_error_and_fails_each_launch() {
+        let host = RemoteHost { destination: "host".into(), binary: None };
+        let (_, script) = launch(&host, "/missing path").unwrap();
+        assert!(script.starts_with("CDPATH= cd -P '/missing path' || { printf 'omp-d: remote workspace not found: %s\\n' '/missing path' >&2; exit 1; }"));
+        let (_, terminal) = terminal("host", "/missing").unwrap();
+        assert!(terminal.contains("omp-d: remote workspace not found"));
+        let (_, command) = command("host", "/missing", &["git".into(), "status".into()]).unwrap();
+        assert!(command.contains("omp-d: remote workspace not found"));
+        assert!(command.ends_with("exec 'git' 'status'"));
     }
 
     #[cfg(unix)]

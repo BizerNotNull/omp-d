@@ -6,7 +6,7 @@
  */
 
 import { invoke, reportRpcCompletion, reportStartupPhase } from "@/lib/diagnostics";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import type {
   ExtensionUIResponse,
   ProcessEvent,
@@ -29,9 +29,9 @@ export type OmpClientEvent =
 
 type NativeEvent =
   | { type: "frame"; frame: RpcFrame; generation: number }
-  | { type: "process"; event: ProcessEvent }
+  | { type: "process"; event: ProcessEvent; generation: number }
   | { type: "stderr"; line: string; generation: number }
-  | { type: "protocol"; event: ProtocolEvent };
+  | { type: "protocol"; event: ProtocolEvent; generation: number };
 
 export class RpcFailure extends Error {
   readonly command: string;
@@ -60,18 +60,19 @@ type Waiter = {
 const READY_TIMEOUT_MS = 45_000;
 
 export class OmpClient {
-  private unlisteners: UnlistenFn[] = [];
+  private static binding: Promise<void> | undefined;
+  private static readonly owners = new Map<number, OmpClient>();
+  private static readonly starting = new Set<OmpClient>();
+
   private listeners = new Set<EventListener>();
   private pending = new Map<string, Pending>();
   private earlyEvents: NativeEvent[] = [];
   private readyWaiters = new Map<number, Waiter>();
   private readyHandled = new Set<number>();
   private counter = 0;
-  private binding: Promise<void> | undefined;
   private lifecycle: Promise<unknown> = Promise.resolve();
   private activeSeq = 0;
   private readyFailure: string | undefined;
-  private starting = false;
   private startSeq = 0;
 
   generation: number | undefined;
@@ -87,38 +88,42 @@ export class OmpClient {
     for (const listener of this.listeners) listener(event);
   }
 
-  private async bind(): Promise<void> {
-    this.binding ??= Promise.all([
+  private static bind(): Promise<void> {
+    return this.binding ??= Promise.allSettled([
       listen<{ generation: number; frame: RpcFrame }>("omp://frame", ({ payload }) => {
-        this.receive({ type: "frame", ...payload });
+        this.route({ type: "frame", ...payload });
       }),
       listen<ProcessEvent>("omp://process", ({ payload }) => {
-        this.receive({ type: "process", event: payload });
+        if (payload.generation !== undefined) this.route({ type: "process", event: payload, generation: payload.generation });
       }),
       listen<{ generation: number; line: string }>("omp://stderr", ({ payload }) => {
-        this.receive({ type: "stderr", ...payload });
+        this.route({ type: "stderr", ...payload });
       }),
       listen<ProtocolEvent>("omp://protocol", ({ payload }) => {
-        this.receive({ type: "protocol", event: payload });
+        this.route({ type: "protocol", event: payload, generation: payload.generation });
       }),
-    ]).then((unlisteners) => {
-      this.unlisteners = unlisteners;
+    ]).then((results) => {
+      const failed = results.find((result) => result.status === "rejected");
+      if (!failed) return;
+      this.binding = undefined;
+      for (const result of results) if (result.status === "fulfilled") result.value();
+      throw failed.reason;
     });
-    await this.binding;
+  }
+
+  private static route(event: NativeEvent) {
+    const owner = this.owners.get(event.generation);
+    if (owner) {
+      owner.receive(event);
+      return;
+    }
+    // Ownership comes from start_agent, never from the first event to arrive.
+    for (const client of this.starting) client.earlyEvents.push(event);
   }
 
   private receive(event: NativeEvent) {
-    if (this.activeSeq !== this.startSeq) return;
-    const generation = event.type === "process" || event.type === "protocol"
-      ? event.event.generation
-      : event.generation;
-    // The invoke result is the only authority for ownership. Buffer during that
-    // gap, then replay only this start's generation, never another client's.
-    if (this.starting && this.generation === undefined) {
-      this.earlyEvents.push(event);
-      return;
-    }
-    if (generation === undefined || generation !== this.generation) return;
+    const { generation } = event;
+    if (this.activeSeq !== this.startSeq || generation !== this.generation) return;
     if (event.type === "frame") {
       this.handleFrame(generation, event.frame);
       return;
@@ -215,6 +220,7 @@ export class OmpClient {
 
   private async stopOwned(): Promise<void> {
     const generation = this.generation;
+    if (generation !== undefined) OmpClient.owners.delete(generation);
     this.generation = undefined;
     this.startInfo = undefined;
     this.ready = undefined;
@@ -230,10 +236,10 @@ export class OmpClient {
     return this.serialize(async () => {
       if (seq !== this.startSeq) throw new Error("Agent start superseded");
       await this.stopOwned();
-      await this.bind();
+      await OmpClient.bind();
       if (seq !== this.startSeq) throw new Error("Agent start superseded");
       this.activeSeq = seq;
-      this.starting = true;
+      OmpClient.starting.add(this);
       try {
         const spawnStarted = performance.now();
         const info = await invoke<StartInfo>("start_agent", { frontend, options });
@@ -241,7 +247,8 @@ export class OmpClient {
         this.generation = info.generation;
         this.startInfo = info;
         if (seq !== this.startSeq) throw new Error("Agent start superseded");
-        this.starting = false;
+        OmpClient.owners.set(info.generation, this);
+        OmpClient.starting.delete(this);
         const earlyEvents = this.earlyEvents;
         this.earlyEvents = [];
         for (const event of earlyEvents) this.receive(event);
@@ -256,7 +263,7 @@ export class OmpClient {
         await this.stopOwned();
         throw error;
       } finally {
-        this.starting = false;
+        OmpClient.starting.delete(this);
         this.earlyEvents = [];
       }
     });
@@ -339,9 +346,7 @@ export class OmpClient {
       try {
         await this.stopOwned();
       } finally {
-        for (const unlisten of this.unlisteners) unlisten();
-        this.unlisteners = [];
-        this.binding = undefined;
+        this.listeners.clear();
       }
     });
   }

@@ -10,6 +10,41 @@ const OFF = { phase: "off", draft: "" };
 const DEFAULT_TIERS = ["smol", "default", "slow"];
 const EFFORT_SUFFIX = /:(off|minimal|low|medium|high|xhigh|xxhigh|max|auto|inherit)$/i;
 const KEEP_CONTEXT_LIMIT = 95;
+const HISTORY_PAGE_SIZE = 50;
+const HISTORY_COMMAND = "/ompd-workspace history ";
+
+async function reportHistory(pi, ctx, args) {
+  const [ticket, encoded] = args.split(" ", 2);
+  if (!/^\d+$/.test(ticket ?? "") || !encoded) return;
+  const key = `ompd:session-history:${ticket}`;
+  try {
+    const { query = "", cursor } = JSON.parse(decodeURIComponent(encoded));
+    const needle = query.trim().toLowerCase();
+    const list = await pi.pi.SessionManager.list(ctx.cwd, ctx.sessionManager.getSessionDir());
+    const compare = (a, b) => b.modifiedMs - a.modifiedMs || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    const rows = [];
+    for (const entry of list) {
+      if (!entry.messageCount && !entry.title) continue;
+      const modifiedMs = entry.modified.getTime();
+      if (!Number.isFinite(modifiedMs) || !entry.path.startsWith("/")) continue;
+      const metadata = { path: entry.path, modifiedMs };
+      if (cursor && compare(metadata, cursor) <= 0) continue;
+      if (needle && ![entry.id, entry.title, entry.firstMessage, entry.lastPrompt, entry.cwd]
+        .some((value) => value?.toLowerCase().includes(needle))) continue;
+      rows.push({
+        ...metadata, sessionId: entry.id, cwd: entry.cwd?.startsWith("/") ? entry.cwd : ctx.cwd,
+        size: entry.size ?? 0, title: entry.title?.slice(0, 240), preview: entry.firstMessage?.slice(0, 240),
+      });
+    }
+    rows.sort(compare);
+    const sessions = rows.slice(0, HISTORY_PAGE_SIZE);
+    const last = sessions.at(-1);
+    const nextCursor = rows.length > sessions.length ? { path: last.path, modifiedMs: last.modifiedMs } : undefined;
+    ctx.ui.setStatus(key, JSON.stringify({ sessions, nextCursor }));
+  } catch {
+    ctx.ui.setStatus(key, JSON.stringify({ error: "Could not read session history on the SSH host." }));
+  }
+}
 
 function readSetting(settings, ...segments) {
   return settings?.rawValue?.({ segments, definition: {} }) ?? settings?.get?.(segments.join("."));
@@ -328,7 +363,7 @@ export default function workspaceExtension(pi) {
   // Preserve attachments and the RPC prompt ticket when /plan has an initial prompt.
   pi.on("input", async (event, ctx) => {
     if (event.source !== "rpc") return;
-    if (applying && event.text !== "/ompd-workspace") {
+    if (applying && event.text !== "/ompd-workspace" && !event.text.startsWith(HISTORY_COMMAND)) {
       ctx.ui.notify("Wait for the approved plan to start before sending another prompt.", "warning");
       return { handled: true };
     }
@@ -376,6 +411,10 @@ export default function workspaceExtension(pi) {
   pi.registerCommand("ompd-workspace", {
     description: "Synchronize the desktop workspace",
     handler: async (args, ctx) => {
+      if (args.startsWith("history ")) {
+        await reportHistory(pi, ctx, args.slice("history ".length));
+        return;
+      }
       // A command can be the first entry. omp usually creates the file after an assistant reply.
       if (args === "save-execution") await ctx.sessionManager.ensureOnDisk?.();
       ctx.ui.setStatus("ompd:workspace", ctx.sessionManager.getCwd());

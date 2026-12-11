@@ -113,6 +113,10 @@ drafts. Replaced scopes and stale requests cannot update the current editor.
 
 Changes persist in omp's configuration, independently of the running agent.
 The explicit restart action uses the existing session-preserving restart path.
+For an SSH workspace the same `config list --json`, `config set`, and
+`config reset` commands run on the host through the validated SSH launcher;
+listing and write validation remain the host CLI's, and no local project
+defaults or launcher overlays are copied into the remote configuration.
 Native terminal appearance settings do not change the desktop renderer.
 Config commands do not accept launcher `--config` flags; the editor warns
 about that difference and never writes an overlay or project file.
@@ -120,10 +124,12 @@ about that difference and never writes an overlay or project file.
 
 ## Embedded terminal
 
-`AppShell` lazy-loads `TerminalPanel` on the first terminal toggle. Its workspace
-key unmounts all terminal views when the cwd changes. Hiding the panel or changing
-chat sessions leaves the xterm instances and shells alive. Closing a tab disposes
-its view and sends an idempotent native close.
+`AppShell` lazy-loads `TerminalPanel` on the first terminal toggle. Local and
+SSH panels are separate; SSH panels are keyed by destination and cwd, not
+the local machine's path rules. Replacing the workspace unmounts its views.
+Hiding a panel or selecting another conversation in the same workspace leaves
+its xterm instances and shells alive. Closing a tab sends an idempotent native
+close.
 
 `src/lib/terminal/session.ts` creates a UUID and Tauri `Channel` before invoking
 `terminal_create`. Create, input, resize and close share an ordered per-session
@@ -131,6 +137,13 @@ promise queue; teardown waits for a pending create to avoid orphaning a late
 spawn. `terminal.rs` owns the PTYs through `portable-pty`, with independent
 blocking reader, writer and child-wait workers. Input has a bounded queue;
 dimensions are validated before opening or resizing a PTY.
+An SSH terminal uses the same host validation and key/host-verification policy
+as the RPC connection, with a remote PTY instead of the RPC stdio transport.
+File links in remote output resolve against the remote workspace and read one
+absolute path after segment validation, capped at 1 MiB; output stays in a
+plain preview and never enters the local opener. The SSH connect dialog lists
+immediate subdirectories with `ls -1p` under the same path validation, capped at
+2,000 entries, to choose a workspace without typing it.
 
 Output uses raw byte arrays, preserving UTF-8 sequences split between PTY reads.
 xterm decodes those bytes and handles ANSI/control sequences; shell output never
@@ -332,6 +345,15 @@ workspaces. Status does not wait for untracked file line counting; changed-file
 requests share that lazy enrichment, with at most four Git subprocesses per
 snapshot. Binary and oversized files keep null counts. Diff patches are read
 fresh, retain literal pathspecs and path/size checks, and reuse only list metadata.
+
+SSH workspaces run the same porcelain-v2 status and `diff --raw --numstat -z`
+queries on the host through a validated, non-interactive SSH command and parse
+them with the local parsers. This read-only path returns the host's repository
+root, keeps untracked line totals null rather than opening every new remote
+file, and does not use the local one-second cache. Git mutations stay disabled
+because staging or committing must run on the host; the SSH terminal covers
+those commands. Remote status refreshes are throttled and bounded by the same
+timeouts as local queries.
 
 Inspector mutations run against the selected worktree's Git root. File actions
 use repository-relative literal paths; discard requires confirmation. Pull

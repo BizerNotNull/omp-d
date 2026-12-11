@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { SvgFigure } from "./SvgFigure";
 import { MermaidFigure } from "./MermaidFigure";
 import { NumericTableChart } from "./NumericTableChart";
+import { RemoteFilePreview } from "./RemoteFilePreview";
 
 const localLinkPaths = new WeakMap<NonNullable<ExtraProps["node"]>, string>();
 
@@ -54,11 +55,26 @@ function tableRows(node: MarkdownNode): string[][] {
 }
 
 function Link({ href, children, node, title, ...props }: ComponentPropsWithoutRef<"a"> & ExtraProps) {
-  const remote = useAppStore((state) => Boolean(state.remote));
+  const remote = useAppStore((state) => state.remote);
   const [failed, setFailed] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
   const localPath = node && localLinkPaths.get(node);
   if (localPath) {
-    if (remote) return <span title={title ?? localPath}>{children}</span>;
+    if (remote) {
+      return <>
+        <a
+          {...props}
+          role="link"
+          tabIndex={0}
+          title={title ? `${title}\nOpens a read-only preview from ${remote.destination}` : `Opens a read-only preview from ${remote.destination}`}
+          onClick={(event) => { event.preventDefault(); setPreviewing(true); }}
+          className="cursor-pointer underline underline-offset-2 hover:text-foreground"
+        >
+          {children}
+        </a>
+        {previewing && <RemoteFilePreview destination={remote.destination} path={localPath} onClose={() => setPreviewing(false)} />}
+      </>;
+    }
     const shortcut = "Ctrl + click to open";
     return (
       <a

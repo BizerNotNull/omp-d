@@ -428,7 +428,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
                     <ImagePlus className="size-3" /> {images.length}
                   </span>
                 )}
-                {!remote && <ComposerGitStatus active={active} />}
+                <ComposerGitStatus active={active} />
                 <ComposerModelControls onOpenModels={onOpenModels} />
                 <div className="flex shrink-0 items-center gap-1.5">
                   {(busy || localExecution) && (

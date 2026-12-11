@@ -5,7 +5,7 @@ import { SearchInput } from "@/components/ui/search-input";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/lib/omp/store";
 import { formatTokens, modelLabel } from "@/lib/omp/format";
-import type { Model } from "@/lib/omp/types";
+import type { Model, StartOptions } from "@/lib/omp/types";
 import { splitExtraArgs } from "@/lib/omp/model-catalog";
 import { ModelRolesPanel } from "./ModelRolesPanel";
 import { ModelPolicyPanel } from "./ModelPolicyPanel";
@@ -56,9 +56,12 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const listId = useId();
-  const options = useMemo(() => !remote && settingsOpened && cwd ? { cwd, binary: binary.trim() || "omp", extraArgs: splitExtraArgs(extraArgs) } : undefined, [remote, settingsOpened, cwd, binary, extraArgs]);
+  const options = useMemo<StartOptions | undefined>(() => !settingsOpened || !cwd ? undefined
+    : remote ? { cwd, binary: remote.binary?.trim() || "omp", remote }
+    : { cwd, binary: binary.trim() || "omp", extraArgs: splitExtraArgs(extraArgs) },
+  [remote, settingsOpened, cwd, binary, extraArgs]);
   const settings = useModelSettings(options);
-  const hasLaunchOverlay = options?.extraArgs.some((arg) => arg === "--config" || arg.startsWith("--config="));
+  const hasLaunchOverlay = !remote && options?.extraArgs?.some((arg) => arg === "--config" || arg.startsWith("--config="));
   const switchingDisabled = status !== "ready" || Boolean(changing);
   const thinking = defaults?.thinking && levels.includes(defaults.thinking) ? defaults.thinking : session?.thinkingLevel ?? "";
 

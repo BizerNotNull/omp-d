@@ -4,7 +4,9 @@ mod catalog;
 mod diagnostics;
 mod file_drop;
 mod git_operations;
+mod git_remote;
 mod git_status;
+mod remote_files;
 mod rpc_frame;
 mod sessions;
 mod settings;
@@ -136,18 +138,37 @@ async fn open_local_file(app: AppHandle, path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn git_status(cwd: String) -> Result<Option<git_status::GitStatus>, String> {
-    git_status::status(cwd).await
+async fn git_status(cwd: String, remote: Option<ssh::RemoteHost>) -> Result<Option<git_status::GitStatus>, String> {
+    match remote {
+        Some(host) => git_remote::status(host.destination, cwd).await,
+        None => git_status::status(cwd).await,
+    }
 }
 
 #[tauri::command]
-async fn get_git_changes(cwd: String) -> Result<Option<git_status::GitChanges>, String> {
-    git_status::changes(cwd).await
+async fn get_git_changes(cwd: String, remote: Option<ssh::RemoteHost>) -> Result<Option<git_status::GitChanges>, String> {
+    match remote {
+        Some(host) => git_remote::changes(host.destination, cwd).await,
+        None => git_status::changes(cwd).await,
+    }
 }
 
 #[tauri::command]
-async fn get_git_diff(cwd: String, path: String) -> Result<String, String> {
-    git_status::diff(cwd, path).await
+async fn read_remote_file(destination: String, path: String) -> Result<String, String> {
+    remote_files::read(destination, path).await
+}
+
+#[tauri::command]
+async fn remote_directories(destination: String, path: String) -> Result<remote_files::RemoteDirectories, String> {
+    remote_files::directories(destination, path).await
+}
+
+#[tauri::command]
+async fn get_git_diff(cwd: String, path: String, remote: Option<ssh::RemoteHost>) -> Result<String, String> {
+    match remote {
+        Some(host) => git_remote::diff(host.destination, cwd, path).await,
+        None => git_status::diff(cwd, path).await,
+    }
 }
 
 #[tauri::command]
@@ -215,6 +236,8 @@ pub fn run() {
                 git_status,
                 get_git_changes,
                 get_git_diff,
+                read_remote_file,
+                remote_directories,
                 get_git_operation_options,
                 run_git_operation,
                 file_drop::read_dropped_images,

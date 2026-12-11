@@ -3,6 +3,7 @@ import { invoke } from "@/lib/diagnostics";
 import { useAppStore, type ToolRun } from "./store";
 import { projectInspectorAgents, sessionChangedPaths } from "./inspector";
 import { toolArgSummary } from "./format";
+import type { RemoteHost } from "./types";
 
 export interface ChangedFile {
   path: string;
@@ -13,7 +14,8 @@ export interface ChangedFile {
 }
 export type InspectorSelection = { kind: "tasks" | "changes" } | { kind: "agent"; id: string } | { kind: "diff"; path: string };
 
-export function useInspectorData(cwd: string | undefined, workspacePending: boolean, gitRevision: number) {
+export function useInspectorData(cwd: string | undefined, workspacePending: boolean, gitRevision: number, remote?: RemoteHost) {
+  const remoteKey = remote ? `${remote.destination}\u0000${remote.binary ?? ""}` : "";
   const session = useAppStore((state) => state.session);
   const stats = useAppStore((state) => state.stats);
   const hydrating = useAppStore((state) => state.hydrating);
@@ -42,7 +44,7 @@ export function useInspectorData(cwd: string | undefined, workspacePending: bool
       if (querying) return;
       querying = true;
       try {
-        const result = await invoke<{ root: string; files: ChangedFile[] } | null>("get_git_changes", { cwd });
+        const result = await invoke<{ root: string; files: ChangedFile[] } | null>("get_git_changes", { cwd, remote });
         if (!cancelled) setGit({ cwd: cwd!, root: result?.root, files: result?.files });
       } catch (cause) {
         if (!cancelled) setGit({ cwd: cwd!, error: String(cause) });
@@ -52,7 +54,7 @@ export function useInspectorData(cwd: string | undefined, workspacePending: bool
     const interval = window.setInterval(() => void refresh(), 5000);
     window.addEventListener("focus", refresh);
     return () => { cancelled = true; window.clearInterval(interval); window.removeEventListener("focus", refresh); };
-  }, [cwd, gitBusy, gitRevision]);
+  }, [cwd, gitBusy, gitRevision, remoteKey]);
   const runs = useMemo(() => Object.values(toolRuns).sort((a, b) => b.startedAt - a.startedAt), [toolRuns]);
   const agents = useMemo(() => transcriptLoading ? [] : projectInspectorAgents(toolRuns, messages, subagents, subagentMessages), [transcriptLoading, toolRuns, messages, subagents, subagentMessages]);
   const touched = useMemo(() => transcriptLoading ? undefined : sessionChangedPaths(messages, toolRuns), [transcriptLoading, messages, toolRuns]);
@@ -87,7 +89,7 @@ export function useInspectorData(cwd: string | undefined, workspacePending: bool
   return {
     session: sessionLoading ? undefined : session,
     stats: workspacePending || branching ? undefined : stats,
-    cwd, runs, messages, agents, tasks, activeTask, files, sessionFiles, sessionLoading, transcriptLoading,
+    cwd, remote, runs, messages, agents, tasks, activeTask, files, sessionFiles, sessionLoading, transcriptLoading,
     gitRoot: currentGit?.root, gitLoading: cwd ? !currentGit : workspacePending, gitError: currentGit?.error, gitRevision,
     state, mainState, activity, error, notices, widgets, statusMarks, refreshSubagentMessages,
   };

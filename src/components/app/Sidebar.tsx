@@ -10,6 +10,7 @@ import { sessionPathKey, useSessionNavigation } from "@/lib/omp/navigation";
 import { formatRelativeTime, stripPrivateUse } from "@/lib/omp/format";
 import { WorktreeSelector, worktreeName } from "./WorktreeSelector";
 import { ProjectSelector } from "./ProjectSelector";
+import { useRemoteSessionHistory } from "./useRemoteSessionHistory";
 
 const ROW_HEIGHT = 72;
 
@@ -28,14 +29,18 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
   const openSessions = useAppStore((state) => state.openSessions);
   const scope = useSessionNavigation((state) => state.worktreeScope);
   const projectQuery = useSessionNavigation((state) => state.query);
-  const query = remote ? "" : projectQuery;
+  const remoteHistory = useRemoteSessionHistory(remote, cwd, status === "ready" && !hydrating);
+  const query = remote ? remoteHistory.query : projectQuery;
   const listing = useAppStore((state) => state.sessionListing);
-  const loading = useAppStore((state) => state.sessionsLoading);
+  const localLoading = useAppStore((state) => state.sessionsLoading);
   const replacingSessions = useSessionNavigation((state) => state.replacingSessions);
   const localLoadingMore = useSessionNavigation((state) => state.loadingMore);
   const localError = useSessionNavigation((state) => state.error);
-  const loadingMore = !remote && localLoadingMore;
-  const error = remote ? undefined : localError;
+  const loading = remote ? remoteHistory.loading : localLoading;
+  const loadingMore = remote ? remoteHistory.page?.loadingMore : localLoadingMore;
+  const error = remote ? remoteHistory.page?.error : localError;
+  const remotePage = remoteHistory.page;
+  const hasMore = remote ? Boolean(remotePage?.nextCursor) : Boolean(listing?.nextCursor);
   const pins = useSessionNavigation((state) => state.pinnedSessions);
   const setQuery = useSessionNavigation((state) => state.setQuery);
   const selectWorktree = useSessionNavigation((state) => state.selectWorktree);
@@ -56,10 +61,30 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
   const activeRename = renameDraft?.runtimeId === activeRuntimeId ? renameDraft : undefined;
   const project = (remote ? cwd : repositoryCwd ?? cwd) ?? "";
   // Keep the saved scroll position from the former Recent view.
-  const scrollKey = remote ? "ssh" : JSON.stringify([sessionPathKey(project), "recent", scope, query]);
+  const scrollKey = remote ? JSON.stringify([remoteHistory.scope, query]) : JSON.stringify([sessionPathKey(project), "recent", scope, query]);
   const pinnedKeys = useMemo(() => new Set(pins.map(sessionPathKey)), [pins]);
   const rows = useMemo(() => {
     if (replacing) return [];
+    if (remote) {
+      const open = new Map(openSessions.filter((entry) =>
+        entry.remote?.destination === remote.destination && entry.remote.binary === remote.binary && entry.cwd
+      ).map((entry) => [entry.path ?? `runtime:${entry.id}`, entry]));
+      const result = (remotePage?.sessions ?? []).map((item) => {
+        const runtime = open.get(item.path);
+        open.delete(item.path);
+        return {
+          key: item.path, path: item.path, cwd: item.cwd, runtime,
+          title: runtime && runtime.title !== "Untitled session" ? runtime.title : stripPrivateUse(item.title || item.preview || "Untitled session"),
+          modifiedMs: Math.max(item.modifiedMs, runtime?.modifiedMs ?? 0),
+        };
+      });
+      const needle = query.trim().toLowerCase();
+      for (const [key, runtime] of open) {
+        if (!runtime.cwd || runtime.cwd !== cwd || (needle && !`${runtime.title} ${runtime.sessionId ?? ""}`.toLowerCase().includes(needle))) continue;
+        result.push({ key, path: runtime.path ?? "", cwd: runtime.cwd, title: runtime.title, modifiedMs: runtime.modifiedMs, runtime });
+      }
+      return result.sort((a, b) => b.modifiedMs - a.modifiedMs || a.key.localeCompare(b.key));
+    }
     const directories = listing?.directories ?? [];
     const directoryKeys = new Set(directories.map((item) => sessionPathKey(item.cwd)));
     const saved = new Map((listing?.sessions ?? []).map((item) => [sessionPathKey(item.path), item]));
@@ -70,18 +95,17 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
       runtime: openSessions.find((entry) => !entry.remote && sessionPathKey(entry.path) === sessionPathKey(item.path)),
     }));
     for (const runtime of openSessions) {
-      if (!runtime.cwd || Boolean(runtime.remote) !== Boolean(remote)) continue;
-      if (!remote && !directoryKeys.has(sessionPathKey(runtime.cwd)) && sessionPathKey(runtime.cwd) !== sessionPathKey(cwd)) continue;
+      if (!runtime.cwd || runtime.remote) continue;
+      if (!directoryKeys.has(sessionPathKey(runtime.cwd)) && sessionPathKey(runtime.cwd) !== sessionPathKey(cwd)) continue;
       const existing = result.find((item) => item.runtime?.id === runtime.id);
       if (existing) {
         existing.title = runtime.title === "Untitled session" ? existing.title : runtime.title;
         existing.modifiedMs = Math.max(existing.modifiedMs, runtime.modifiedMs);
       } else {
-        result.push({ key: !remote && runtime.path ? sessionPathKey(runtime.path) : `runtime:${runtime.id}`, path: runtime.path ?? "", cwd: runtime.cwd, title: runtime.title, modifiedMs: runtime.modifiedMs, runtime });
+        result.push({ key: runtime.path ? sessionPathKey(runtime.path) : `runtime:${runtime.id}`, path: runtime.path ?? "", cwd: runtime.cwd, title: runtime.title, modifiedMs: runtime.modifiedMs, runtime });
       }
     }
     return result.filter((item) => {
-      if (remote) return true;
       if (!query && scope !== "all" && sessionPathKey(item.cwd) !== sessionPathKey(scope)) return false;
       if (query && !saved.has(sessionPathKey(item.path))) {
         const directory = directories.find((entry) => sessionPathKey(entry.cwd) === sessionPathKey(item.cwd));
@@ -89,7 +113,7 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
       }
       return true;
     }).sort((a, b) => b.modifiedMs - a.modifiedMs || a.key.localeCompare(b.key));
-  }, [replacing, listing, openSessions, cwd, scope, query, remote]);
+  }, [replacing, listing, openSessions, cwd, scope, query, remote, remotePage]);
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -131,7 +155,10 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
         </div>}
       </div>
       <div className="flex shrink-0 items-center gap-1.5 px-3 pt-3 pb-2">
-        {remote ? <span className="flex-1 px-1 text-xs text-muted-foreground">{listLabel}</span> : <SearchInput ref={searchRef} className="flex-1" aria-label="Search project sessions" placeholder="Search project sessions…" value={query} onChange={(event) => setQuery(event.target.value)} clear={query ? { label: "Clear session search", onClick: () => setQuery("") } : undefined} />}
+        <SearchInput ref={searchRef} className="flex-1" aria-label={remote ? "Search SSH sessions" : "Search project sessions"} placeholder={remote ? "Search SSH sessions…" : "Search project sessions…"} value={query}
+          maxLength={remote ? 200 : undefined}
+          onChange={(event) => remote ? remoteHistory.setQuery(event.target.value) : setQuery(event.target.value)}
+          clear={query ? { label: "Clear session search", onClick: () => remote ? remoteHistory.setQuery("") : setQuery("") } : undefined} />
         <Button type="button" variant="ghost" size="icon" aria-label="New Session" title="New Session" disabled={!cwd || conversationPending} onClick={() => void newSession()}><MessageSquarePlus aria-hidden="true" strokeWidth={1.5} /></Button>
       </div>
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 [overflow-anchor:none]" onScroll={(event) => {
@@ -141,12 +168,13 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
       }} onWheel={() => { if (!replacing) restoration.current.pending = false; }}>
         <div role="list" aria-label={listLabel} style={{ height: rows.length * ROW_HEIGHT, position: "relative" }}>
           {rows.slice(start, end).map((item, offset) => {
-            const current = item.runtime ? item.runtime.id === activeRuntimeId : sessionPathKey(item.path) === sessionPathKey(session?.sessionFile);
+            const current = item.runtime ? item.runtime.id === activeRuntimeId
+              : remote ? item.path === session?.sessionFile : sessionPathKey(item.path) === sessionPathKey(session?.sessionFile);
             const directory = listing?.directories.find((entry) => sessionPathKey(entry.cwd) === sessionPathKey(item.cwd));
-            const pinned = pinnedKeys.has(sessionPathKey(item.path));
+            const pinned = !remote && pinnedKeys.has(sessionPathKey(item.path));
             return <div role="listitem" key={item.key} style={{ position: "absolute", top: (start + offset) * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0 }} className="pb-1">
               <div className={cn("group flex h-full min-w-0 items-center rounded-lg", current ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60")}>
-                <button type="button" disabled={conversationPending} aria-current={current ? "page" : undefined} className="flex h-full min-w-0 flex-1 flex-col justify-center gap-1 rounded-lg px-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" title={`${item.title}\n${item.runtime?.remote ? `${item.runtime.remote.destination}:` : ""}${item.cwd}`} onClick={(event) => {
+                <button type="button" disabled={conversationPending} aria-current={current ? "page" : undefined} className="flex h-full min-w-0 flex-1 flex-col justify-center gap-1 rounded-lg px-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" title={`${item.title}\n${remote ? `${remote.destination}:` : ""}${item.cwd}`} onClick={(event) => {
                   // A refresh can move a different row under the pointer between clicks.
                   if (event.detail > 1 || current) return;
                   if (item.runtime) selectRuntime(item.runtime.id);
@@ -156,7 +184,7 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
                     {item.runtime?.busy ? <LoaderCircle aria-label="Agent running" className="size-3 shrink-0 animate-spin text-emerald-500 motion-reduce:animate-none" /> : <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", current ? "bg-emerald-500" : "bg-muted-foreground/40")} />}
                     <span className={cn("min-w-0 truncate text-[12px]", current && "font-medium")}>{item.title}</span>
                   </span>
-                  <span className="flex w-full min-w-0 items-center gap-1 text-[10px] text-muted-foreground"><GitBranch aria-hidden="true" className="size-3 shrink-0" /><span className="min-w-0 truncate">{item.runtime?.remote ? `${item.runtime.remote.destination}:${item.cwd}` : worktreeName(item.cwd, directory?.branch)}</span><span className="shrink-0">· {formatRelativeTime(item.modifiedMs)}</span></span>
+                  <span className="flex w-full min-w-0 items-center gap-1 text-[10px] text-muted-foreground"><GitBranch aria-hidden="true" className="size-3 shrink-0" /><span className="min-w-0 truncate">{remote ? item.cwd : worktreeName(item.cwd, directory?.branch)}</span><span className="shrink-0">· {formatRelativeTime(item.modifiedMs)}</span></span>
                   {Boolean(item.runtime?.dialogs) && <span className="text-[10px] text-amber-500">Needs input</span>}
                 </button>
                 {current && !conversationPending && status === "ready" && (
@@ -171,10 +199,10 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
             </div>;
           })}
         </div>
-        {!rows.length && !replacing && !loadingMore && !error && <p className="px-2 py-8 text-center text-[11px] text-muted-foreground">{query ? "No matching sessions." : "No sessions yet."}</p>}
-        {!replacing && error && <div role="alert" className="p-2 text-[11px] text-destructive">{error}<button type="button" className="mt-2 block underline" onClick={() => void refresh()}>Retry loading sessions</button></div>}
-        {(replacing || loadingMore) && <p role="status" className="flex items-center justify-center gap-2 p-3 text-[11px] text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />{replacing ? "Loading sessions…" : "Loading older sessions…"}</p>}
-        {!replacing && !loadingMore && !error && listing?.nextCursor && <button type="button" disabled={loading} onClick={() => void loadMore()} className="w-full p-3 text-[10px] text-muted-foreground hover:text-foreground">Load older sessions</button>}
+        {!rows.length && !replacing && !loading && !loadingMore && !error && <p className="px-2 py-8 text-center text-[11px] text-muted-foreground">{query ? "No matching sessions." : "No sessions yet."}</p>}
+        {!replacing && error && <div role="alert" className="p-2 text-[11px] text-destructive">{error}<button type="button" className="mt-2 block underline" onClick={() => remote ? remoteHistory.refresh() : void refresh()}>Retry loading sessions</button></div>}
+        {(replacing || loadingMore || (remote && loading)) && <p role="status" className="flex items-center justify-center gap-2 p-3 text-[11px] text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />{loadingMore ? "Loading older sessions…" : "Loading sessions…"}</p>}
+        {!replacing && !loadingMore && !error && hasMore && <button type="button" disabled={loading} onClick={() => void (remote ? remoteHistory.loadMore() : loadMore())} className="w-full p-3 text-[10px] text-muted-foreground hover:text-foreground">Load older sessions</button>}
       </div>
       <div className="shrink-0 border-t border-sidebar-border px-3 py-2.5 text-[10px] text-muted-foreground"><span className={cn("mr-2 inline-block size-1.5 rounded-full", status === "ready" ? "bg-emerald-500" : status === "error" ? "bg-destructive" : "bg-muted-foreground")} />{status === "ready" ? "connected" : status === "starting" ? "starting omp" : status === "error" ? "connection error" : "disconnected"}</div>
       <Dialog open={Boolean(activeRename)} onOpenChange={(open) => { if (!open) setRenameDraft(undefined); }}>

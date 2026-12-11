@@ -10,6 +10,7 @@
 - Open file links in remote output as read-only previews of the file on the SSH host.
 - Read and edit the SSH host's global omp settings from Settings.
 - Reopen recent SSH workspaces from the project selector.
+- Browse remote folders when choosing an SSH workspace.
 
 ### Changed
 - Keep long conversations lightweight: only the tail of the transcript stays mounted while you follow along, and earlier messages return as you scroll up.

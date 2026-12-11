@@ -141,7 +141,9 @@ An SSH terminal uses the same host validation and key/host-verification policy
 as the RPC connection, with a remote PTY instead of the RPC stdio transport.
 File links in remote output resolve against the remote workspace and read one
 absolute path after segment validation, capped at 1 MiB; output stays in a
-plain preview and never enters the local opener.
+plain preview and never enters the local opener. The SSH connect dialog lists
+immediate subdirectories with `ls -1p` under the same path validation, capped at
+2,000 entries, to choose a workspace without typing it.
 
 Output uses raw byte arrays, preserving UTF-8 sequences split between PTY reads.
 xterm decodes those bytes and handles ANSI/control sequences; shell output never

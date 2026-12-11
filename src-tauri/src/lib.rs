@@ -159,6 +159,11 @@ async fn read_remote_file(destination: String, path: String) -> Result<String, S
 }
 
 #[tauri::command]
+async fn remote_directories(destination: String, path: String) -> Result<remote_files::RemoteDirectories, String> {
+    remote_files::directories(destination, path).await
+}
+
+#[tauri::command]
 async fn get_git_diff(cwd: String, path: String, remote: Option<ssh::RemoteHost>) -> Result<String, String> {
     match remote {
         Some(host) => git_remote::diff(host.destination, cwd, path).await,
@@ -232,6 +237,7 @@ pub fn run() {
                 get_git_changes,
                 get_git_diff,
                 read_remote_file,
+                remote_directories,
                 get_git_operation_options,
                 run_git_operation,
                 file_drop::read_dropped_images,

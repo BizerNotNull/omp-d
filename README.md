@@ -44,7 +44,7 @@ for frontend-only hot reload.
 
 Choose **Connect over SSH** on the welcome screen or from the project selector.
 Enter `user@host` or an SSH config alias and the workspace's absolute path on
-the remote machine. For a custom port or jump host, use an alias in `~/.ssh/config`.
+the remote machine, or browse the host's folders for it. For a custom port or jump host, use an alias in `~/.ssh/config`.
 If `omp` is not on the remote account's non-interactive `PATH`, enter its
 absolute executable path.
 

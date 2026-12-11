@@ -112,12 +112,12 @@ async fn snapshot(destination: &str, cwd: &str) -> Result<Option<RemoteSnapshot>
     if !output.status.success() {
         return Err(process_error(&output));
     }
-    let mut files = git_status::parse_tracked_changes(&output.stdout)?.into_values()
-        .map(|file| (file.path.clone(), file))
-        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut files = git_status::parse_tracked_changes(&output.stdout)?;
     for file in files.values() {
-        counts.additions += file.additions.unwrap_or(0);
-        counts.deletions += file.deletions.unwrap_or(0);
+        counts.additions = counts.additions.checked_add(file.additions.unwrap_or(0))
+            .ok_or("Git additions overflowed")?;
+        counts.deletions = counts.deletions.checked_add(file.deletions.unwrap_or(0))
+            .ok_or("Git deletions overflowed")?;
     }
     let mut records = status.stdout.split(|byte| *byte == 0);
     while let Some(record) = records.next() {

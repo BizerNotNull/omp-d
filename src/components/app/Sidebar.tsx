@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
-import { GitBranch, LoaderCircle, MessageSquarePlus, Pencil, Pin } from "lucide-react";
+import { CircleAlert, LoaderCircle, MessageSquarePlus, Pencil, Pin } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -7,12 +7,12 @@ import { SearchInput } from "@/components/ui/search-input";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/lib/omp/store";
 import { sessionPathKey, useSessionNavigation } from "@/lib/omp/navigation";
-import { formatRelativeTime, stripPrivateUse } from "@/lib/omp/format";
-import { WorktreeSelector, worktreeName } from "./WorktreeSelector";
+import { stripPrivateUse } from "@/lib/omp/format";
+import { WorktreeSelector } from "./WorktreeSelector";
 import { ProjectSelector } from "./ProjectSelector";
 import { useRemoteSessionHistory } from "./useRemoteSessionHistory";
 
-const ROW_HEIGHT = 72;
+const ROW_HEIGHT = 36;
 
 export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputElement>; onOpenRemote: () => void }) {
   const cwd = useAppStore((state) => state.cwd);
@@ -56,6 +56,7 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
   const conversationPending = switchingWorkspace || hydrating || branching;
   const scrollRef = useRef<HTMLDivElement>(null);
   const restoration = useRef({ key: "", top: 0, pending: true });
+  const emptyComposer = useRef<number | undefined>(undefined);
   const [viewport, setViewport] = useState({ top: 0, height: 600 });
   const [renameDraft, setRenameDraft] = useState<{ runtimeId: number; value: string }>();
   const activeRename = renameDraft?.runtimeId === activeRuntimeId ? renameDraft : undefined;
@@ -122,13 +123,22 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
       restoration.current = { key: scrollKey, top: useSessionNavigation.getState().scrollPositionByScope[scrollKey] ?? 0, pending: true };
     }
     if (replacing) return;
+    const wasEmpty = emptyComposer.current === activeRuntimeId;
+    const visible = openSessions.some((entry) => entry.id === activeRuntimeId);
+    emptyComposer.current = visible ? undefined : activeRuntimeId;
+    if (wasEmpty && visible && rows[0]?.runtime?.id === activeRuntimeId && !query) {
+      restoration.current = { key: scrollKey, top: 0, pending: false };
+      element.scrollTop = 0;
+      setViewport({ top: 0, height: element.clientHeight });
+      return;
+    }
     const restore = restoration.current;
     if (!restore.pending) return;
     element.scrollTop = restore.top;
     setViewport({ top: element.scrollTop, height: element.clientHeight });
     const reached = restore.top <= element.scrollHeight - element.clientHeight;
     if ((!loading && (remote || listing)) && (reached || !listing?.nextCursor)) restore.pending = false;
-  }, [scrollKey, rows.length, loading, replacing, listing, remote]);
+  }, [scrollKey, rows, loading, replacing, listing, remote, activeRuntimeId, openSessions, query]);
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return;
@@ -170,22 +180,23 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
           {rows.slice(start, end).map((item, offset) => {
             const current = item.runtime ? item.runtime.id === activeRuntimeId
               : remote ? item.path === session?.sessionFile : sessionPathKey(item.path) === sessionPathKey(session?.sessionFile);
-            const directory = listing?.directories.find((entry) => sessionPathKey(entry.cwd) === sessionPathKey(item.cwd));
             const pinned = !remote && pinnedKeys.has(sessionPathKey(item.path));
             return <div role="listitem" key={item.key} style={{ position: "absolute", top: (start + offset) * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0 }} className="pb-1">
               <div className={cn("group flex h-full min-w-0 items-center rounded-lg", current ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60")}>
-                <button type="button" disabled={conversationPending} aria-current={current ? "page" : undefined} className="flex h-full min-w-0 flex-1 flex-col justify-center gap-1 rounded-lg px-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" title={`${item.title}\n${remote ? `${remote.destination}:` : ""}${item.cwd}`} onClick={(event) => {
+                <button type="button" disabled={conversationPending} aria-current={current ? "page" : undefined} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" title={`${item.title}\n${remote ? `${remote.destination}:` : ""}${item.cwd}`} onClick={(event) => {
                   // A refresh can move a different row under the pointer between clicks.
                   if (event.detail > 1 || current) return;
                   if (item.runtime) selectRuntime(item.runtime.id);
                   else void switchSession(item.path, item.cwd);
                 }}>
-                  <span className="flex w-full min-w-0 items-center gap-1.5">
-                    {item.runtime?.busy ? <LoaderCircle aria-label="Agent running" className="size-3 shrink-0 animate-spin text-emerald-500 motion-reduce:animate-none" /> : <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", current ? "bg-emerald-500" : "bg-muted-foreground/40")} />}
-                    <span className={cn("min-w-0 truncate text-[12px]", current && "font-medium")}>{item.title}</span>
-                  </span>
-                  <span className="flex w-full min-w-0 items-center gap-1 text-[10px] text-muted-foreground"><GitBranch aria-hidden="true" className="size-3 shrink-0" /><span className="min-w-0 truncate">{remote ? item.cwd : worktreeName(item.cwd, directory?.branch)}</span><span className="shrink-0">· {formatRelativeTime(item.modifiedMs)}</span></span>
-                  {Boolean(item.runtime?.dialogs) && <span className="text-[10px] text-amber-500">Needs input</span>}
+                  {item.runtime?.dialogs ? (
+                    <CircleAlert aria-label="Needs input" className="size-3 shrink-0 text-amber-500" />
+                  ) : item.runtime?.busy ? (
+                    <LoaderCircle aria-label="Agent running" className="size-3 shrink-0 animate-spin text-emerald-500 motion-reduce:animate-none" />
+                  ) : (
+                    <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", current ? "bg-emerald-500" : "bg-muted-foreground/40")} />
+                  )}
+                  <span className={cn("min-w-0 truncate text-[12px]", current && "font-medium")}>{item.title}</span>
                 </button>
                 {current && !conversationPending && status === "ready" && (
                   <button type="button" aria-label={`Rename session: ${item.title}`} title="Rename session"

@@ -106,18 +106,6 @@ export function stripPrivateUse(text: string): string {
     .trim();
 }
 
-export function formatRelativeTime(ms: number): string {
-  const delta = Date.now() - ms;
-  if (delta < 60_000) return "just now";
-  const minutes = Math.floor(delta / 60_000);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(ms).toLocaleDateString();
-}
-
 /** Remove terminal control sequences that would garble monospace output. */
 export function stripAnsi(text: string): string {
   return text

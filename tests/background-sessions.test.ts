@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 
 const listeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
 const commands: Array<{ generation: number; command: Record<string, unknown> }> = [];
@@ -9,6 +9,7 @@ const launches: Array<{ cwd: string; remote?: { destination: string }; extraArgs
 const heldStarts = new Map<string, (owner: number) => Promise<void>>();
 let holdHistory: (() => Promise<void>) | undefined;
 const remoteOwners = new Map<number, string>();
+const emptyOwners = new Set<number>();
 let finishImageDrop: ((images: ({ mimeType: string; data: string } | null)[]) => void) | undefined;
 const restoredPaths = new Map<number, string>();
 const modelSettings = new Map<number, { model: { provider: string; id: string }; thinkingLevel: string }>();
@@ -76,7 +77,14 @@ mock.module("@tauri-apps/api/core", () => ({
           const { query, cursor } = JSON.parse(decodeURIComponent(encoded));
           const destination = remoteOwners.get(owner);
           const hold = holdHistory;
-          if (hold) await hold();
+          if (hold || query === "missing") {
+            respond();
+            if (hold) await hold();
+            else {
+              frame(owner, { type: "prompt_result", id: command.id, status: "completed", agentInvoked: false });
+              return;
+            }
+          }
           frame(owner, { type: "extension_ui_request", method: "setStatus",
             statusKey: `ompd:session-history:${ticket}`,
             statusText: JSON.stringify(query === "malformed" ? { sessions: [null] } : { sessions: [{
@@ -84,7 +92,8 @@ mock.module("@tauri-apps/api/core", () => ({
               title: `${destination}: ${query}`, size: 100, modifiedMs: cursor?.modifiedMs ?? 1000,
             }] }),
           });
-          respond({ agentInvoked: false });
+          if (!hold) respond({ agentInvoked: false });
+          frame(owner, { type: "prompt_result", id: command.id, status: "completed", agentInvoked: false });
           return;
         }
         break;
@@ -93,9 +102,13 @@ mock.module("@tauri-apps/api/core", () => ({
         respond({ cancelled: false });
         return;
       case "get_state":
+        if (emptyOwners.has(owner)) {
+          respond({ sessionId: `session-${owner}`, messageCount: 0, ...modelSettings.get(owner) });
+          return;
+        }
         respond({ sessionId: `session-${owner}`, sessionFile: restoredPaths.get(owner) ?? (remoteOwners.has(owner) ? `/sessions/${owner}.jsonl` : `D:/sessions/${owner}.jsonl`), sessionName: `Session ${owner}`, isStreaming: owner === 1, messageCount: 1, ...modelSettings.get(owner) });
         return;
-      case "get_messages": respond({ messages: [{ role: "user", content: "Existing conversation", timestamp: 1 }] }); return;
+      case "get_messages": respond({ messages: emptyOwners.has(owner) ? [] : [{ role: "user", content: "Existing conversation", timestamp: 1 }] }); return;
       case "get_entries": respond({ entries: [], leafId: null }); return;
       case "get_available_models": respond({ models: [{ provider: "remote", id: remoteOwners.get(owner) }] }); return;
       case "get_available_thinking_levels":
@@ -369,6 +382,72 @@ test("SSH hosts isolate identical paths, resume remotely and never inherit local
   expect(storage.get("ompd:lastRemote")).toBeUndefined();
 });
 
+for (const inFlight of [false, true]) {
+  test(`New Session adopts a ${inFlight ? "starting" : "ready"} SSH runtime without reconnecting`, async () => {
+    const get = useAppStore.getState;
+    const original = get().activeRuntimeId;
+    const destination = `warm-${inFlight}`;
+    const entered = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    let first = true;
+    heldStarts.set(destination, async (owner) => {
+      if (first) { first = false; return; }
+      emptyOwners.add(owner);
+      entered.resolve(owner);
+      await release.promise;
+    });
+    try {
+      await get().openRemote({ destination }, "/work");
+      const current = get();
+      const spare = await entered.promise;
+      if (!inFlight) {
+        release.resolve();
+        // All mock RPCs resolve in microtasks; drain them before clicking.
+        const drained = Promise.withResolvers<void>();
+        setImmediate(drained.resolve);
+        await drained.promise;
+      }
+      expect(get().openSessions.filter((entry) => entry.remote?.destination === destination)).toHaveLength(1);
+      const opening = current.newSession();
+      expect(get().status).toBe(inFlight ? "starting" : "ready");
+      release.resolve();
+      await opening;
+      expect(get().startInfo?.generation).toBe(spare);
+      expect(get().messages).toEqual([]);
+      expect(get().hydrating).toBe(false);
+      get().setDraftText("First message");
+      await get().newSession();
+      expect(launches.filter((launch) => launch.remote?.destination === destination)).toHaveLength(2);
+      const id = get().activeRuntimeId;
+      expect(get().openSessions.some((entry) => entry.id === id)).toBe(false);
+      const sentAt = Date.now() + 60_000;
+      const clock = spyOn(Date, "now").mockReturnValue(sentAt);
+      try {
+        frame(current.startInfo!.generation, { type: "message_start", messageId: "older",
+          message: { role: "assistant", content: "Still running", timestamp: sentAt } });
+        clock.mockReturnValue(sentAt + 1);
+        const sending = get().prompt();
+        expect(get().openSessions.find((entry) => entry.id === id)?.modifiedMs).toBe(sentAt + 1);
+        acknowledgePrompt!();
+        await sending;
+      } finally {
+        clock.mockRestore();
+      }
+      get().selectRuntime(current.activeRuntimeId);
+      expect(get().messages[0]?.content).toBe("Existing conversation");
+      expect(stopped).not.toContain(current.startInfo!.generation);
+    } finally {
+      release.resolve();
+      heldStarts.delete(destination);
+      for (const entry of get().openSessions.filter((session) => session.remote?.destination === destination)) {
+        get().selectRuntime(entry.id);
+        await get().disconnect();
+      }
+      get().selectRuntime(original);
+    }
+  });
+}
+
 test("simultaneous SSH starts replay early events only for the returned generation", async () => {
   const alpha = new OmpClient();
   const beta = new OmpClient();
@@ -434,6 +513,7 @@ test("SSH history replies follow their originating runtime when another host is 
     try {
       expect((await beta.listRemoteSessions(query)).sessions[0]).toMatchObject({ title: `history-beta: ${query}`, modifiedMs: 1000 });
       await expect(beta.listRemoteSessions("malformed")).rejects.toThrow("invalid session history");
+      await expect(beta.listRemoteSessions("missing")).rejects.toThrow("did not return session history");
       release.resolve();
       expect((await pending).sessions[0]).toMatchObject({ title: `history-alpha: ${query}`, modifiedMs: 70 });
       expect(get().activeRuntimeId).toBe(beta.activeRuntimeId);

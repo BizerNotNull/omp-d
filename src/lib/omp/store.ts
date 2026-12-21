@@ -307,7 +307,15 @@ let treeRequest = 0;
 let treeWarningGeneration: number | undefined;
 let workspaceQuerySeq = 0;
 let remoteHistorySequence = 0;
-const remoteHistoryReplies = new Map<string, { text?: string }>();
+const historyPromptPrefix = "ompd-workspace-history-";
+const remoteHistoryReplies = new Map<string, PromiseWithResolvers<string>>();
+
+function cancelRemoteHistory() {
+  for (const reply of remoteHistoryReplies.values()) {
+    reply.reject(new Error("SSH workspace changed while loading sessions."));
+  }
+  remoteHistoryReplies.clear();
+}
 let planReviewSequence = 0;
 let subagentSubscriptionGeneration: number | undefined;
 let subagentRefresh: Promise<void> | undefined;
@@ -618,10 +626,11 @@ const runtime = create<AppState>()((set, get) => ({
   restart: async () => {
     const cwd = get().cwd;
     const state = get();
-    const previousSession = (!remote || hasSessionActivity(state) ? state.session?.sessionFile : undefined)
+    const previousSession = (hasSessionActivity(state) ? state.session?.sessionFile : undefined)
       ?? initialSessionPath;
     if (!cwd) return;
     initialSessionPath = previousSession;
+    if (remote && sameHost(remote, spareRuntime?.store.getState().remote)) discardSpare();
     await get().connect(cwd);
   },
 
@@ -915,20 +924,25 @@ const runtime = create<AppState>()((set, get) => ({
     if (!remote || status !== "ready") throw new Error("Connect to the SSH host to load sessions.");
     const generation = omp.generation;
     const ticket = String(++remoteHistorySequence);
-    const reply: { text?: string } = {};
+    const reply = Promise.withResolvers<string>();
     remoteHistoryReplies.set(ticket, reply);
+    const timeoutMs = 15_000;
+    const timer = window.setTimeout(() => reply.reject(new Error("Timed out loading SSH session history.")), timeoutMs);
     try {
       const args = encodeURIComponent(JSON.stringify({ query: query.slice(0, 200), cursor }));
-      await omp.send({
-        type: "prompt",
-        id: `ompd-workspace-history-${ticket}`,
-        message: `/ompd-workspace history ${ticket} ${args}`,
-      }, { timeoutMs: 15_000 });
+      // The prompt response can acknowledge admission before the extension sends setStatus.
+      const [, text] = await Promise.all([
+        omp.send({
+          type: "prompt",
+          id: `${historyPromptPrefix}${ticket}`,
+          message: `/ompd-workspace history ${ticket} ${args}`,
+        }, { timeoutMs }),
+        reply.promise,
+      ]);
       if (generation !== omp.generation || cwd !== get().cwd || get().status !== "ready") {
         throw new Error("SSH workspace changed while loading sessions.");
       }
-      if (!reply.text) throw new Error("The SSH agent did not return session history.");
-      const page: unknown = JSON.parse(reply.text);
+      const page: unknown = JSON.parse(text);
       if (isRecord(page) && typeof page.error === "string") throw new Error(page.error);
       if (!isRecord(page) || !Array.isArray(page.sessions) || page.sessions.some((row: unknown) =>
         !isRecord(row) || typeof row.path !== "string" || !row.path.startsWith("/") ||
@@ -942,6 +956,7 @@ const runtime = create<AppState>()((set, get) => ({
       }
       return { sessions: page.sessions, nextCursor: page.nextCursor as SessionCursor | undefined };
     } finally {
+      window.clearTimeout(timer);
       remoteHistoryReplies.delete(ticket);
     }
   },
@@ -1494,6 +1509,11 @@ const runtime = create<AppState>()((set, get) => ({
       case "prompt_result": {
         const result = frame as unknown as PromptResultFrame;
         // Internal extension commands must not change user prompt state or trigger refreshes.
+        if (result.id?.startsWith(historyPromptPrefix)) {
+          const reply = remoteHistoryReplies.get(result.id.slice(historyPromptPrefix.length));
+          reply?.reject(new Error(result.error?.message ?? "The SSH agent did not return session history."));
+          return;
+        }
         if (result.id?.startsWith("ompd-workspace-") || result.id?.startsWith("ompd-plan-review-")) return;
         if (result.status === "error") {
           pushToast(set, "error", result.error?.message ?? "The prompt failed.");
@@ -1818,7 +1838,7 @@ function handleExtensionRequest(request: ExtensionUIRequest, set: SetState, get:
     case "setStatus": {
       if (request.statusKey.startsWith("ompd:session-history:")) {
         const reply = remoteHistoryReplies.get(request.statusKey.slice("ompd:session-history:".length));
-        if (reply) reply.text = request.statusText;
+        if (request.statusText) reply?.resolve(request.statusText);
         return;
       }
       if (request.statusKey === "ompd:python") {
@@ -1927,9 +1947,13 @@ function setTitle(title: string) {
 }
 
 omp.on((event) => runtime.getState().handleEvent(event));
-runtime.subscribe(() => { void syncModelDefaults(); });
+runtime.subscribe((state, previous) => {
+  if (remoteHistoryReplies.size && (state.status !== "ready" || state.cwd !== previous.cwd)) cancelRemoteHistory();
+  void syncModelDefaults();
+});
 runtimeDisposers.set(runtime, async () => {
   ++connectTicket;
+  cancelRemoteHistory();
   catalogSubscription?.();
   subscribedCatalogKey = undefined;
   await omp.dispose();
@@ -1944,12 +1968,13 @@ let runtimeSequence = 0;
 let activeRuntime = createRuntimeStore(++runtimeSequence);
 runtimes.set(runtimeSequence, { store: activeRuntime });
 
-type SpareRuntime = { store: RuntimeStore; key: string; ready: boolean };
+type SpareRuntime = { store: RuntimeStore; key: string; ready: boolean; connecting?: Promise<void> };
 let spareRuntime: SpareRuntime | undefined;
 let spareCleanup: Promise<void> = Promise.resolve();
 let failedSpareKey: string | undefined;
 
-function startupKey(cwd: string, preferences: Preferences): string {
+function startupKey(cwd: string, preferences: Preferences, remote?: RemoteHost): string {
+  if (remote) return JSON.stringify(["ssh", remote.destination, remote.binary, cwd]);
   return JSON.stringify([sessionPathKey(cwd), preferences.binary.trim() || "omp",
     splitExtraArgs(preferences.extraArgs), preferences.model.trim(), preferences.modelDefaults]);
 }
@@ -1963,25 +1988,26 @@ function discardSpare() {
   spareCleanup = Promise.all([spareCleanup, stopping]).then(() => {}, () => {});
 }
 
-function prewarmRuntime(cwd: string, preferences: Preferences) {
-  const key = startupKey(cwd, preferences);
+function prewarmRuntime(cwd: string, preferences: Preferences, remote?: RemoteHost) {
+  const key = startupKey(cwd, preferences, remote);
   if (spareRuntime?.key === key) {
     const state = spareRuntime.store.getState();
     if (!spareRuntime.ready || (state.status === "ready" && !hasSessionActivity(state) && !state.dialogs.length)) return;
   }
   if (failedSpareKey === key) return;
   discardSpare();
-  const store = createRuntimeStore(++runtimeSequence);
+  const store = createRuntimeStore(++runtimeSequence, undefined, remote);
   store.setState({ preferences });
   const spare: SpareRuntime = { store, key, ready: false };
   spareRuntime = spare;
   // Never delay a submission; retirement completes before another child starts.
   void spareCleanup.then(async () => {
     if (spareRuntime !== spare) return;
-    await store.getState().connect(cwd);
+    spare.connecting = store.getState().connect(cwd);
+    await spare.connecting;
     if (spareRuntime !== spare) return;
     const state = store.getState();
-    if (state.status !== "ready" || hasSessionActivity(state) || state.dialogs.length) {
+    if (state.status !== "ready" || (remote && state.cwd !== cwd) || hasSessionActivity(state) || state.dialogs.length) {
       discardSpare();
       failedSpareKey = key;
       return;
@@ -2045,7 +2071,7 @@ function publishActiveRuntime(active: AppState, openSessions = useAppStore.getSt
 function publishRuntimes() {
   const { sessionListing } = useSessionNavigation.getState();
   const openSessions = [...runtimes].filter(([, { store, path }]) =>
-    path || store.getState().remote || hasSessionActivity(store.getState())).map(([id, { store, path }]): OpenSession => {
+    path || hasSessionActivity(store.getState())).map(([id, { store, path }]): OpenSession => {
     const state = store.getState();
     const sessionPath = state.session?.sessionFile ?? path;
     const pathKey = state.remote ? undefined : sessionPathKey(sessionPath);
@@ -2069,20 +2095,22 @@ function publishRuntimes() {
 }
 
 function persistActiveRuntime(active: AppState) {
+  if (active.cwd) {
+    const key = startupKey(active.cwd, active.preferences, active.remote);
+    if (spareRuntime && spareRuntime.key !== key) discardSpare();
+    if (failedSpareKey && failedSpareKey !== key) failedSpareKey = undefined;
+    if (active.status === "ready" && hasSessionActivity(active)
+      && (!active.remote || (!active.hydrating && !findEmptyRuntime(active.cwd, active.remote)))) {
+      prewarmRuntime(active.cwd, active.preferences, active.remote);
+    }
+  }
   if (active.remote) {
-    discardSpare();
     if (active.cwd && active.status === "ready" && !active.hydrating) {
       const path = hasSessionActivity(active) ? active.session?.sessionFile : undefined;
       localStorage.setItem(LAST_REMOTE_KEY, JSON.stringify({ cwd: active.cwd, remote: active.remote, path }));
       rememberRecentRemote(active.cwd, active.remote);
     }
     return;
-  }
-  if (active.cwd) {
-    const key = startupKey(active.cwd, active.preferences);
-    if (spareRuntime && spareRuntime.key !== key) discardSpare();
-    if (failedSpareKey && failedSpareKey !== key) failedSpareKey = undefined;
-    if (hasSessionActivity(active) && active.status === "ready") prewarmRuntime(active.cwd, active.preferences);
   }
   if (active.cwd) {
     localStorage.removeItem(LAST_REMOTE_KEY);
@@ -2103,13 +2131,17 @@ function subscribeRuntime(runtime: RuntimeStore) {
   let path = entry.path;
   let modified = runtimeModifiedTimes.get(id);
   runtime.subscribe((state, previous) => {
+    const active = hasSessionActivity(state);
+    const activityChanged = active !== hasSessionActivity(previous);
+    // A spare or reused composer may have started long before its first submission.
+    if (activityChanged && active && !entry.path) runtimeModifiedTimes.set(id, Date.now());
     const nextModified = runtimeModifiedTimes.get(id);
     const summaryChanged = state.cwd !== previous.cwd || state.session !== previous.session
       || state.status !== previous.status || state.busy !== previous.busy
       || (state.remote && state.hydrating !== previous.hydrating)
       || Boolean(state.localExecution) !== Boolean(previous.localExecution)
       || state.dialogs.length !== previous.dialogs.length || path !== entry.path || nextModified !== modified
-      || hasSessionActivity(state) !== hasSessionActivity(previous);
+      || activityChanged;
     path = entry.path;
     modified = nextModified;
     // Background content stays in its own store until selected. Only summary
@@ -2171,14 +2203,20 @@ function readLastRemote(): { remote: RemoteHost; cwd: string; path?: string } | 
   } catch { /* An invalid saved target must not prevent local startup. */ }
 }
 
+function findEmptyRuntime(cwd: string, remote?: RemoteHost) {
+  for (const entry of runtimes.values()) {
+    const state = entry.store.getState();
+    if (!entry.path && (state.status === "starting" || state.status === "ready")
+      && sameHost(state.remote, remote)
+      && (remote ? state.cwd === cwd : sessionPathKey(state.cwd) === sessionPathKey(cwd))
+      && !state.btwStarting && !hasSessionActivity(state)) return entry;
+  }
+}
+
 async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "draftText" | "draftImages">, remote?: RemoteHost) {
   if (!path) {
     // An untouched composer is reused instead of spawning a second untracked runtime.
-    const empty = [...runtimes.values()].find((entry) => !entry.path
-      && ["starting", "ready"].includes(entry.store.getState().status)
-      && sameHost(entry.store.getState().remote, remote)
-      && (remote ? entry.store.getState().cwd === cwd : sessionPathKey(entry.store.getState().cwd) === sessionPathKey(cwd))
-      && !entry.store.getState().btwStarting && !hasSessionActivity(entry.store.getState()));
+    const empty = findEmptyRuntime(cwd, remote);
     if (empty) {
       if (draft) empty.store.setState(draft);
       selectRuntime(empty.store.getState().activeRuntimeId);
@@ -2192,9 +2230,12 @@ async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "d
     return store;
   }
   const preferences = activeRuntime.getState().preferences;
-  const spare = !remote && !path && spareRuntime?.ready && spareRuntime.key === startupKey(cwd, preferences)
-    && spareRuntime.store.getState().status === "ready"
-    && !hasSessionActivity(spareRuntime.store.getState()) && !spareRuntime.store.getState().dialogs.length
+  // Adopt an SSH handshake already in flight rather than starting a competing connection.
+  const candidate = spareRuntime?.store.getState();
+  const spare = !path && candidate && spareRuntime?.key === startupKey(cwd, preferences, remote)
+    && (spareRuntime.ready ? candidate.status === "ready"
+      : remote && spareRuntime.connecting && (candidate.status === "starting" || candidate.status === "ready"))
+    && (!remote || candidate.cwd === cwd) && !hasSessionActivity(candidate) && !candidate.dialogs.length
     ? spareRuntime : undefined;
   if (spare) spareRuntime = undefined;
   const id = spare?.store.getState().activeRuntimeId ?? ++runtimeSequence;
@@ -2205,6 +2246,7 @@ async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "d
   subscribeRuntime(store);
   selectRuntime(id, true);
   if (!spare) await store.getState().connect(cwd);
+  else if (!spare.ready) await spare.connecting;
   if (!remote && activeRuntime === store && store.getState().status === "ready") prewarmRuntime(cwd, preferences);
   return store;
 }

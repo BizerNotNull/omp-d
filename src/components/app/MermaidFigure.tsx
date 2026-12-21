@@ -14,6 +14,7 @@ export function MermaidFigure({ source, streaming = false }: { source: string; s
     typeof document !== "undefined" && document.documentElement.classList.contains("dark"),
   );
   const [image, setImage] = useState<DiagramImage | null>(null);
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -43,7 +44,7 @@ export function MermaidFigure({ source, streaming = false }: { source: string; s
         securityLevel: "strict",
         suppressErrorRendering: true,
         htmlLabels: false,
-        flowchart: { htmlLabels: false },
+        flowchart: { htmlLabels: false, useMaxWidth: false },
         theme: dark ? "dark" : "default",
         fontFamily: "ui-sans-serif, system-ui, sans-serif",
         secure: [
@@ -81,13 +82,21 @@ export function MermaidFigure({ source, streaming = false }: { source: string; s
   const currentImage = !streaming && image?.source === source && image.dark === dark ? image : null;
   if (currentImage?.url) {
     return (
-      <figure className="my-3 overflow-x-auto rounded-lg border bg-background p-3">
-        <img
-          src={currentImage.url}
-          alt="Mermaid diagram"
-          className="mx-auto block h-auto max-w-full"
-          onError={() => setImage({ source, dark, url: null })}
-        />
+      <figure className="my-2 overflow-x-auto">
+        <button
+          type="button"
+          aria-label={expanded ? "Fit Mermaid diagram" : "Enlarge Mermaid diagram"}
+          aria-pressed={expanded}
+          className={`mx-auto block rounded-lg bg-background ${expanded ? "w-max cursor-zoom-out" : "max-w-full cursor-zoom-in"}`}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <img
+            src={currentImage.url}
+            alt="Mermaid diagram"
+            className={`block h-auto max-w-full rounded-lg border ${expanded ? "[zoom:1.5]" : "max-h-[55vh]"}`}
+            onError={() => setImage({ source, dark, url: null })}
+          />
+        </button>
       </figure>
     );
   }

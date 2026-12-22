@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
-# Renderer-memory benchmark for omp-d.
-#
-# Builds the production bundle of tests/render-memory.html (the real ChatView and
-# store with a fixed 400-turn synthetic session), fully expands the mounted
-# history, and reports the post-GC JS heap and DOM counters from headless
-# Chromium (the same build family as the app's WebView2).
+# Measure renderer task time during streamed replies and history scrolling.
+# The production ChatView fixture runs offline in a fresh browser profile.
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
-exec bun scripts/benchmark-ui.mjs --memory
+exec bun scripts/benchmark-ui.mjs

@@ -125,6 +125,10 @@ async function measure(page, url, sample) {
   const { nodes } = await page.call("Memory.getDOMCounters");
   const values = {
     renderer_task_ms: (after.TaskDuration - before.TaskDuration) * 1000,
+    script_ms: (after.ScriptDuration - before.ScriptDuration) * 1000,
+    style_ms: (after.RecalcStyleDuration - before.RecalcStyleDuration) * 1000,
+    layout_ms: (after.LayoutDuration - before.LayoutDuration) * 1000,
+    stream_frame_p99_ms: percentile(stream, 0.99),
     stream_frame_p95_ms: percentile(stream, 0.95),
     scroll_frame_p95_ms: percentile(scroll, 0.95),
     retained_js_heap_mib: retained.JSHeapUsedSize / (1024 * 1024),

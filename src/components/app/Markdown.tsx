@@ -27,6 +27,37 @@ const remotePlugins = [...remarkPlugins, remarkRemoteReferences];
 const StreamingSource = createContext<string | undefined>(undefined);
 const ParsedMarkdown = memo(ReactMarkdown);
 
+// Only split at unambiguous top-level block starts. Reference definitions,
+// raw HTML and nested fences can change the interpretation across a boundary.
+function streamParts(text: string) {
+  if (!/\n\n(?:#{1,6}[ \t]|`{3}|~{3})/.test(text) || /[\r\u2028\u2029]/.test(text)) return [text];
+  const parts: string[] = [];
+  let start = 0;
+  let fence = "";
+  for (const match of text.matchAll(/^.*$/gm)) {
+    const line = match[0];
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      if (close?.startsWith(fence)) fence = "";
+      continue;
+    }
+    if (/[<\[]/.test(line)) return [text];
+    const marker = /^(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marker) {
+      if (marker[0] === "`" && line.slice(marker.length).includes("`")) return [text];
+      fence = marker;
+    } else if (/```|~~~/.test(line)) return [text];
+    if ((marker || /^#{1,6}[ \t]/.test(line)) && match.index > start && text.startsWith("\n\n", match.index - 2)) {
+      const part = text.slice(start, match.index);
+      if (!parts.length && !part.trim()) continue;
+      parts.push(part);
+      start = match.index;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
 const remarkRehypeOptions: Options["remarkRehypeOptions"] = {
   handlers: {
     code(state, node) {
@@ -159,17 +190,20 @@ export const Markdown = memo(function Markdown({ text, className, streaming = fa
   }, [cwd, files]);
   return (
     <div className={cn("chat-markdown", className)}>
-      <StreamingSource value={streaming ? text : undefined}>
-        <ParsedMarkdown
-          remarkPlugins={files ? remotePlugins : remarkPlugins}
-          rehypePlugins={rehypePlugins}
-          remarkRehypeOptions={remarkRehypeOptions}
-          components={components}
-          urlTransform={urlTransform}
-        >
-          {text}
-        </ParsedMarkdown>
-      </StreamingSource>
+      {(streaming ? streamParts(text) : [text]).map((part, index) => (
+        <StreamingSource key={index} value={streaming ? part : undefined}>
+          {index > 0 && "\n"}
+          <ParsedMarkdown
+            remarkPlugins={files ? remotePlugins : remarkPlugins}
+            rehypePlugins={rehypePlugins}
+            remarkRehypeOptions={remarkRehypeOptions}
+            components={components}
+            urlTransform={urlTransform}
+          >
+            {part}
+          </ParsedMarkdown>
+        </StreamingSource>
+      ))}
     </div>
   );
 });

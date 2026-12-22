@@ -253,10 +253,14 @@ export function SessionTranscript({
   const waitingForMessage = busy
     && !pending.some((entry) => isAssistant(entry.message))
     && !Object.values(toolRuns).some((run) => run.status === "running");
-  const repeatedErrors = useMemo(() => indexRepeatedErrors([
-    ...messages.slice(first),
-    ...pending.map(({ message }) => message),
-  ], retryProgress), [messages, pending, first, retryProgress]);
+  // Only a pending error can extend a settled retry group. Keep the index
+  // (and therefore the memoized history rows) stable during normal streaming.
+  const errorTail = pending.some(({ message }) => repeatedError(message)) ? pending : null;
+  const repeatedErrors = useMemo(() => {
+    const visible = messages.slice(first);
+    if (errorTail) for (const { message } of errorTail) visible.push(message);
+    return indexRepeatedErrors(visible, retryProgress);
+  }, [messages, errorTail, first, retryProgress]);
 
   const renderMessage = useCallback((message: AgentMessage, index: number, streaming: boolean) => {
     const repetition = repeatedErrors.get(message);

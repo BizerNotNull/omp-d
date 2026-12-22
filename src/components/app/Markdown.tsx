@@ -30,7 +30,7 @@ const ParsedMarkdown = memo(ReactMarkdown);
 // Only split at unambiguous top-level block starts. Reference definitions,
 // raw HTML and nested fences can change the interpretation across a boundary.
 function streamParts(text: string) {
-  if (/[\r\u2028\u2029]/.test(text)) return [text];
+  if (!/\n\n(?:#{1,6}[ \t]|`{3}|~{3})/.test(text) || /[\r\u2028\u2029]/.test(text)) return [text];
   const parts: string[] = [];
   let start = 0;
   let fence = "";
@@ -48,7 +48,9 @@ function streamParts(text: string) {
       fence = marker;
     } else if (/```|~~~/.test(line)) return [text];
     if ((marker || /^#{1,6}[ \t]/.test(line)) && match.index > start && text.startsWith("\n\n", match.index - 2)) {
-      parts.push(text.slice(start, match.index));
+      const part = text.slice(start, match.index);
+      if (!parts.length && !part.trim()) continue;
+      parts.push(part);
       start = match.index;
     }
   }

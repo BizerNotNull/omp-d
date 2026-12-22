@@ -1,5 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { LoaderCircle, PanelRight } from "lucide-react";
+import { FolderOpen, LoaderCircle, PanelRight } from "lucide-react";
+import { RemoteFilesContext } from "./RemoteFileLink";
+import { useRemoteFiles } from "./RemoteFilesPanel";
 import { invoke } from "@/lib/diagnostics";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sidebar } from "./Sidebar";
@@ -65,6 +67,7 @@ export function AppShell() {
   const usage = usePlanUsage(inspectorCwd, preferences.binary, preferences.extraArgs, authRevision, usageOpen);
   const [terminals, setTerminals] = useState<Partial<Record<TerminalKind, TerminalTarget & { open: boolean }>>>({});
   const destination = remote?.destination;
+  const files = useRemoteFiles(activeRuntimeId, destination, cwd);
   const terminalKind: TerminalKind = remote ? "ssh" : "local";
   const activeTerminal = terminals[terminalKind];
   const terminalMatches = activeTerminal?.cwd === cwd && activeTerminal?.destination === destination;
@@ -247,15 +250,25 @@ export function AppShell() {
         {!settingsOpen && <WindowTitleBar
           onOpenSettings={openSettings}
           actions={cwd && !modelsOpen && !conversationLoading && (
+            <>
+            {files.context && <Button variant="ghost" size="icon-sm" className={cn("size-7 shrink-0 rounded-md text-muted-foreground", files.open && "bg-muted text-foreground")}
+              onClick={files.toggle} aria-label="Remote files" aria-pressed={files.open} title="Remote files">
+              <FolderOpen aria-hidden="true" className="size-4" />
+            </Button>}
             <Button variant="ghost" size="icon-sm"
-              className={cn("size-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground", panelOpen && "bg-muted text-foreground")}
-              onClick={() => panelOpen ? closePanel() : setPanelOpen(true)}
+              className={cn("size-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground", panelOpen && !files.open && "bg-muted text-foreground")}
+              onClick={() => {
+                if (files.open) files.toggle();
+                if (panelOpen && !files.open) closePanel();
+                else setPanelOpen(true);
+              }}
               aria-label="Toggle activity panel"
-              aria-pressed={panelOpen}
+              aria-pressed={panelOpen && !files.open}
               title="Toggle Inspector"
             >
               <PanelRight aria-hidden="true" className="size-4" />
             </Button>
+            </>
           )}
         />}
         {!cwd && <Welcome onOpenRemote={() => setRemoteDialog(true)} />}
@@ -267,8 +280,10 @@ export function AppShell() {
             {!modelsOpen && conversationLoading && !selection && <div role="status" className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-4 animate-spin motion-reduce:animate-none" />{branching ? "Loading conversation branch…" : "Loading conversation…"}</div>}
             {!modelsOpen && selection && <InspectorDetail selection={selection} data={inspector} onSelect={inspect} onClose={() => setInspection(undefined)} gitDisabled={gitDisabled} onGitAction={requestGitAction} />}
             <div className={modelsOpen || selection || conversationLoading ? "hidden" : "@container flex min-h-0 flex-1 flex-col overflow-hidden"}>
-              <ChatView key={`chat-${activeRuntimeId}`} />
-              <Composer key={`composer-${activeRuntimeId}`} active={!modelsOpen && !settingsOpen && !selection && !conversationLoading} onOpenModels={openModels} onOpenSettings={openSettings} onOpenUsage={openUsage} onResume={resumeSession} />
+              <RemoteFilesContext value={files.context}>
+                <ChatView key={`chat-${activeRuntimeId}`} />
+                <Composer key={`composer-${activeRuntimeId}`} active={!modelsOpen && !settingsOpen && !selection && !conversationLoading} onOpenModels={openModels} onOpenSettings={openSettings} onOpenUsage={openUsage} onResume={resumeSession} />
+              </RemoteFilesContext>
             </div>
             {(["local", "ssh"] as const).map((kind) => {
               const target = terminals[kind];
@@ -281,7 +296,8 @@ export function AppShell() {
               </Suspense>;
             })}
           </main>
-          {panelOpen && !modelsOpen && (
+          {files.render(!modelsOpen && !conversationLoading && !settingsOpen)}
+          {panelOpen && !modelsOpen && !files.open && (
             <RightPanel data={inspector} onInspect={inspect} onClose={closePanel}
               gitDisabled={gitDisabled} gitPending={gitPending} agentCommitDisabled={!canAgentCommit} onGitAction={requestGitAction}
               planUsage={!remote && inspectorCwd && <PlanUsagePopover usage={usage} provider={inspector.session?.model?.provider} open={usageOpen} onOpenChange={setUsageOpen} />} />

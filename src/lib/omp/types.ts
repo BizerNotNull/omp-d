@@ -216,6 +216,7 @@ export interface RpcSessionState {
   steeringMode: "all" | "one-at-a-time";
   followUpMode: "all" | "one-at-a-time";
   interruptMode: "immediate" | "wait";
+  continueShortcuts?: string[];
   sessionFile?: string;
   sessionId: string;
   sessionName?: string;

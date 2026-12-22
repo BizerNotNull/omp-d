@@ -7,14 +7,15 @@ import rehypeHighlight from "rehype-highlight";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@/lib/diagnostics";
 import { markdownFilePath } from "@/lib/markdown-file-path";
-import { useAppStore } from "@/lib/omp/store";
+import { remarkRemoteReferences, remoteReference, type FileTarget } from "@/lib/remote-reference";
 import { cn } from "@/lib/utils";
 import { SvgFigure } from "./SvgFigure";
 import { MermaidFigure } from "./MermaidFigure";
 import { NumericTableChart } from "./NumericTableChart";
-import { RemoteFilePreview } from "./RemoteFilePreview";
+import { RemoteFileLink, RemoteFilesContext } from "./RemoteFileLink";
 
 const localLinkPaths = new WeakMap<NonNullable<ExtraProps["node"]>, string>();
+const remoteTargets = new WeakMap<NonNullable<ExtraProps["node"]>, FileTarget>();
 
 type MarkdownNode = { type: string; value?: string; tagName?: string; children?: MarkdownNode[] };
 
@@ -22,6 +23,7 @@ type MarkdownNode = { type: string; value?: string; tagName?: string; children?:
 const highlight = rehypeHighlight();
 const rehypePlugins = [() => highlight];
 const remarkPlugins = [remarkGfm, remarkBreaks];
+const remotePlugins = [...remarkPlugins, remarkRemoteReferences];
 const StreamingSource = createContext<string | undefined>(undefined);
 const ParsedMarkdown = memo(ReactMarkdown);
 
@@ -55,26 +57,20 @@ function tableRows(node: MarkdownNode): string[][] {
 }
 
 function Link({ href, children, node, title, ...props }: ComponentPropsWithoutRef<"a"> & ExtraProps) {
-  const remote = useAppStore((state) => state.remote);
+  const files = useContext(RemoteFilesContext);
   const [failed, setFailed] = useState(false);
-  const [previewing, setPreviewing] = useState(false);
-  const localPath = node && localLinkPaths.get(node);
+  const target = node && remoteTargets.get(node);
+  if (target && files) {
+    return <RemoteFileLink files={files} target={target}>
+      <a {...props} role="link" tabIndex={0}
+        title={`${files.destination}: ${target.path}${title ? `\n${title}` : ""}`}
+        onClick={(event) => { event.preventDefault(); files.open(target); }}
+        onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); files.open(target); } }}
+        className="cursor-pointer underline underline-offset-2 hover:text-foreground">{children}</a>
+    </RemoteFileLink>;
+  }
+  const localPath = !files && node && localLinkPaths.get(node);
   if (localPath) {
-    if (remote) {
-      return <>
-        <a
-          {...props}
-          role="link"
-          tabIndex={0}
-          title={title ? `${title}\nOpens a read-only preview from ${remote.destination}` : `Opens a read-only preview from ${remote.destination}`}
-          onClick={(event) => { event.preventDefault(); setPreviewing(true); }}
-          className="cursor-pointer underline underline-offset-2 hover:text-foreground"
-        >
-          {children}
-        </a>
-        {previewing && <RemoteFilePreview destination={remote.destination} path={localPath} onClose={() => setPreviewing(false)} />}
-      </>;
-    }
     const shortcut = "Ctrl + click to open";
     return (
       <a
@@ -144,8 +140,14 @@ const components: Components & Record<"omp-svg-fence" | "omp-mermaid-fence", typ
 };
 
 export const Markdown = memo(function Markdown({ text, className, streaming = false, cwd = "" }: { text: string; className?: string; streaming?: boolean; cwd?: string }) {
+  const files = useContext(RemoteFilesContext);
   const urlTransform = useCallback<NonNullable<Options["urlTransform"]>>((url, key, node) => {
     if (key === "href" && node.tagName === "a") {
+      if (files) {
+        const target = remoteReference(url, cwd || files.cwd, true);
+        if (target) remoteTargets.set(node, target);
+        return /^(?:https?:\/\/|mailto:)/i.test(url) ? defaultUrlTransform(url) : undefined;
+      }
       const path = markdownFilePath(url, cwd);
       if (path) {
         // Keep native destinations out of the anchor's browser navigation.
@@ -154,12 +156,12 @@ export const Markdown = memo(function Markdown({ text, className, streaming = fa
       }
     }
     return defaultUrlTransform(url);
-  }, [cwd]);
+  }, [cwd, files]);
   return (
     <div className={cn("chat-markdown", className)}>
       <StreamingSource value={streaming ? text : undefined}>
         <ParsedMarkdown
-          remarkPlugins={remarkPlugins}
+          remarkPlugins={files ? remotePlugins : remarkPlugins}
           rehypePlugins={rehypePlugins}
           remarkRehypeOptions={remarkRehypeOptions}
           components={components}

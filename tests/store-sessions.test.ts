@@ -70,6 +70,89 @@ beforeEach(async () => {
   await navigation.getState().refresh();
 });
 
+async function titleSession(messageCount = 0, name?: string) {
+  const session = { sessionId: "titles", sessionFile: "A/titles.jsonl", messageCount, sessionName: name, isStreaming: false };
+  const commands: RpcCommand[] = [];
+  const messages: AgentMessage[] = [];
+  send = async (command) => {
+    commands.push(command);
+    if (command.type === "get_state") return { data: { ...session } };
+    if (command.type === "get_messages") return { data: { messages } };
+    if (command.type === "get_available_commands") return { data: { commands: [{ name: "rename", source: "builtin" }] } };
+    if (command.type === "set_session_name") session.sessionName = String(command.name);
+    return defaultSend(command);
+  };
+  await store.getState().refreshAll();
+  async function submit(text: string) {
+    store.getState().setDraftText(text);
+    await store.getState().prompt();
+    const id = commands.findLast((command) => command.message === text)?.id;
+    expect(id).toBeDefined();
+    messages.push({ role: "user", content: text, timestamp: ++session.messageCount });
+    return id;
+  }
+  async function finish(id: string | undefined, status = "completed") {
+    store.getState().applyFrame({ type: "prompt_result", id, status, agentInvoked: true, sessionSettled: true });
+    store.getState().applyFrame({ type: "session_settled" });
+    await store.getState().refreshAll();
+  }
+  return { session, commands, submit, finish, requests: () => commands.filter((command) => command.message === "/rename") };
+}
+
+test("a preview is replaced by the owning session's background title, without saving the prompt", async () => {
+  const { session, submit, finish, commands, requests } = await titleSession();
+  const id = await submit("Look into this\nThe parser hangs");
+  expect(document.title).toBe("Look into this — omp-d");
+  expect(commands.some((command) => command.type === "set_session_name")).toBe(false);
+  expect(requests()).toHaveLength(0);
+  await finish(id);
+  expect(requests()).toHaveLength(1);
+  session.sessionName = "Diagnose parser hang";
+  const before = commands.length;
+  store.getState().applyFrame({ type: "session_info_update", sessionId: "other", title: session.sessionName });
+  expect(commands).toHaveLength(before);
+  expect(document.title).toBe("Look into this — omp-d");
+  const updated = Promise.withResolvers<void>();
+  const unsubscribe = store.subscribe((state) => {
+    if (state.session?.sessionName === session.sessionName) updated.resolve();
+  });
+  store.getState().applyFrame({ type: "session_info_update", sessionId: session.sessionId, title: session.sessionName });
+  await updated.promise;
+  unsubscribe();
+  expect(document.title).toBe("Diagnose parser hang — omp-d");
+  await finish(await submit("Next question"));
+  expect(requests()).toHaveLength(1);
+});
+
+test("manual names and historical sessions are never automatically replaced", async () => {
+  const current = await titleSession();
+  const id = await current.submit("Fix the parser");
+  await store.getState().renameSession("Keep this name");
+  await current.finish(id);
+  expect(current.requests()).toHaveLength(0);
+  expect(document.title).toBe("Keep this name — omp-d");
+  const old = await titleSession(5, "Historical");
+  await old.finish(await old.submit("Continue"));
+  expect(old.requests()).toHaveLength(0);
+  await store.getState().regenerateTitle(store.getState().activeRuntimeId, old.session.sessionFile, "A");
+  expect(old.requests()).toHaveLength(1);
+});
+
+test("an uninformative first turn can retry once; aborted turns do not trigger titles", async () => {
+  const { submit, finish, requests } = await titleSession();
+  await finish(await submit("Hi"));
+  const unavailable = { type: "command_output", text: "Could not generate a session title. Use /rename <title> to set one." };
+  store.getState().applyFrame(unavailable);
+  await finish(await submit("Diagnose a parser hang"));
+  expect(requests()).toHaveLength(2);
+  store.getState().applyFrame(unavailable);
+  await finish(await submit("Continue"));
+  expect(requests()).toHaveLength(2);
+  const aborted = await titleSession();
+  await aborted.finish(await aborted.submit("Cancel this"), "aborted");
+  expect(aborted.requests()).toHaveLength(0);
+});
+
 function holdStartup() {
   const started = Promise.withResolvers<StartOptions>();
   const finish = Promise.withResolvers<void>();
@@ -427,6 +510,45 @@ test.each([
   expect(bash?.excludeFromContext).toBe(excluded ? true : undefined);
   expect(python ? pythonSourceFromShellCommand(String(bash?.command)) : bash?.command).toBe(command);
   expect(store.getState()).toMatchObject({ messages: [persisted], busy: false, draftText: "", localExecution: undefined });
+});
+
+test.each([false, true])("a lone dot resumes without a user message (busy: %s)", async (busy) => {
+  const commands: RpcCommand[] = [];
+  send = async (rpc) => { commands.push(rpc); return defaultSend(rpc); };
+  if (busy) store.getState().applyFrame({ type: "agent_start" });
+  store.getState().setDraftText(" .\n");
+  await store.getState().prompt();
+  expect(commands).toEqual([{ type: "resume" }]);
+  expect(store.getState()).toMatchObject({ draftText: "", submitting: false, busy, promptEcho: undefined });
+});
+
+test("a rejected resume restores the dot without adding a message", async () => {
+  send = async () => { throw new Error("No conversation to continue"); };
+  store.getState().setDraftText(".");
+  await store.getState().prompt();
+  expect(store.getState()).toMatchObject({ draftText: ".", busy: false, submitting: false, promptEcho: undefined });
+  expect(store.getState().notifications.at(-1)?.message).toContain("No conversation to continue");
+});
+
+test.each(["./src", "...", "."])("sends %s literally with other text or an attachment", async (text) => {
+  const commands: RpcCommand[] = [];
+  send = async (rpc) => { commands.push(rpc); return defaultSend(rpc); };
+  const image: ImageContent = { type: "image", mimeType: "image/png", data: "AA==" };
+  if (text === ".") store.getState().setDraftImages([image]);
+  store.getState().setDraftText(text);
+  await store.getState().prompt();
+  expect(commands[0]).toMatchObject({ type: "prompt", message: text });
+  if (text === ".") expect(commands[0].images).toEqual([image]);
+});
+
+test("a runtime that disables the dot shortcut receives a literal dot", async () => {
+  send = async () => ({ data: { sessionId: "literal", isStreaming: false, continueShortcuts: [] } });
+  await store.getState().refreshState();
+  const commands: RpcCommand[] = [];
+  send = async (rpc) => { commands.push(rpc); return defaultSend(rpc); };
+  store.getState().setDraftText(".");
+  await store.getState().prompt();
+  expect(commands[0]).toMatchObject({ type: "prompt", message: "." });
 });
 
 test("keeps private commands in the draft when the runtime cannot exclude them", async () => {

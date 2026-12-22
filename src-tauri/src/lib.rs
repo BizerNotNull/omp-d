@@ -154,8 +154,33 @@ async fn get_git_changes(cwd: String, remote: Option<ssh::RemoteHost>) -> Result
 }
 
 #[tauri::command]
-async fn read_remote_file(destination: String, path: String) -> Result<String, String> {
-    remote_files::read(destination, path).await
+async fn read_remote_file(
+    destination: String,
+    path: String,
+    offset: Option<u64>,
+    tail: Option<bool>,
+    line: Option<u64>,
+) -> Result<remote_files::Preview, String> {
+    remote_files::preview(destination, path, offset, tail.unwrap_or(false), line).await
+}
+
+#[tauri::command]
+async fn save_remote_file(
+    destination: String,
+    path: String,
+    version: String,
+    text: String,
+) -> Result<(), String> {
+    remote_files::save(destination, path, version, text).await
+}
+
+#[tauri::command]
+async fn download_remote_file(
+    app: AppHandle,
+    destination: String,
+    path: String,
+) -> Result<bool, String> {
+    remote_files::download(&app, destination, path).await
 }
 
 #[tauri::command]
@@ -237,6 +262,8 @@ pub fn run() {
                 get_git_changes,
                 get_git_diff,
                 read_remote_file,
+                save_remote_file,
+                download_remote_file,
                 remote_directories,
                 get_git_operation_options,
                 run_git_operation,

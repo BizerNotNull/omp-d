@@ -1,4 +1,5 @@
 import { invoke, reportStartupPhase } from "@/lib/diagnostics";
+import { remoteMessageDirectories } from "@/lib/remote-preview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { create, type StoreApi, type UseBoundStore } from "zustand";
@@ -35,7 +36,7 @@ import type {
   TodoPhase,
   UserMessage,
 } from "./types";
-import { firstLine, imageBlocks, stripPrivateUse } from "./format";
+import { firstLine, imageBlocks, messagePlainText, stripPrivateUse } from "./format";
 import { formatPathReferences } from "./file-reference";
 import { rememberRecentRemote } from "./recent-remote";
 import { parseLocalExecution, pythonShellCommand, type LocalExecution } from "./local-execution";
@@ -248,6 +249,8 @@ interface AppState {
   newSession: (targetCwd?: string) => Promise<void>;
   switchSession: (path: string, cwd?: string) => Promise<void>;
   renameSession: (name: string) => Promise<void>;
+  regenerateTitle: (runtimeId: number | undefined, path: string, cwd: string) => Promise<void>;
+  requestTitle: () => Promise<void>;
 
   fetchModels: (force?: boolean) => Promise<void>;
   setModel: (provider: string, id: string) => Promise<boolean>;
@@ -303,6 +306,40 @@ let conversationRevision = 0;
 let lastErrorTimestamp: number | undefined;
 let latestRetryProgress: RetryProgress | undefined;
 let promptSequence = 0;
+let titleCandidate: { sessionId: string; promptId: string; revision: number; completed: boolean } | undefined;
+let titleRequest: { id: string; automatic: boolean; canRetry: boolean } | undefined;
+let retryTitleFor: string | undefined;
+
+async function generateTitle(automatic: boolean) {
+  const state = runtime.getState();
+  const { session, status, busy, hydrating, branching } = state;
+  if (!session || status !== "ready" || busy || hydrating || branching || state.localExecution
+    || !state.commands.some((command) => command.name === "rename" && command.source === "builtin")) {
+    if (!automatic) pushToast(runtime.setState, "warning", "Title generation requires an idle session with /rename support.");
+    return;
+  }
+  titleCandidate = undefined;
+  if (automatic && (session.sessionName || session.sessionTitle)) return;
+  const request = { id: `ompd-title-${++promptSequence}`, automatic, canRetry: automatic && !retryTitleFor };
+  retryTitleFor = undefined;
+  titleRequest = request;
+  try {
+    await omp.send({ type: "prompt", id: request.id, message: "/rename" });
+  } catch (error) {
+    if (titleRequest !== request) return;
+    titleRequest = undefined;
+    if (!automatic) pushToast(runtime.setState, "error", describeError(error));
+  }
+}
+
+async function refreshSettledSession() {
+  const candidate = titleCandidate;
+  await runtime.getState().refreshAll();
+  // A replan or a manual rename may already have supplied a title during the turn.
+  if (candidate?.completed && titleCandidate === candidate && candidate.revision === conversationRevision
+    && candidate.sessionId === runtime.getState().session?.sessionId) await generateTitle(true);
+}
+
 let treeRequest = 0;
 let treeWarningGeneration: number | undefined;
 let workspaceQuerySeq = 0;
@@ -526,6 +563,7 @@ const runtime = create<AppState>()((set, get) => ({
       set((state) => ({ diagnostics: [...state.diagnostics.slice(-199), `startup_${phase}: ${duration.toFixed(1)} ms`] }));
     };
     ++conversationRevision;
+    titleCandidate = titleRequest = retryTitleFor = undefined;
     attemptedDefaults = undefined;
     gitRefreshKey = undefined;
     gitRefreshAt = 0;
@@ -783,8 +821,6 @@ const runtime = create<AppState>()((set, get) => ({
           toolRuns: {},
         }));
       }
-      const sessionName = get().session?.sessionName;
-      if (sessionName) setTitle(`${sessionName} — omp-d`);
     } catch (error) {
       if (current()) {
         pushToast(set, "warning", describeError(error));
@@ -864,7 +900,6 @@ const runtime = create<AppState>()((set, get) => ({
       if (!current()) return;
       await syncSessionWorkspace(set, current);
       if (!current()) return;
-      setTitle(session.sessionName ? `${stripPrivateUse(session.sessionName)} — omp-d` : "omp-d — Oh My Pi");
       const previousSessionId = get().session?.sessionId;
       const changedSession = previousSessionId !== undefined && previousSessionId !== session.sessionId;
       const btwReset = changedSession ? resetBtw() : undefined;
@@ -1098,10 +1133,10 @@ const runtime = create<AppState>()((set, get) => ({
       }
       return;
     }
-    const shouldTitle = trimmed && !session?.sessionName && (session?.messageCount ?? 0) === 0 && !trimmed.startsWith("/");
     const goalCommand = /^\/(?:goal|guided-goal)(?:\s|$)/.test(trimmed);
+    const resume = trimmed === "." && !draftImages.length && (session?.continueShortcuts?.includes(".") ?? true);
     const clearedImages: ImageContent[] = [];
-    const promptEcho = !busy && !trimmed.startsWith("/") ? {
+    const promptEcho = !busy && !resume && !trimmed.startsWith("/") ? {
       id: `ui-prompt-${++promptSequence}`,
       message: {
         role: "user" as const,
@@ -1109,10 +1144,20 @@ const runtime = create<AppState>()((set, get) => ({
         timestamp: Date.now(),
       },
     } : undefined;
-    set({ submitting: true, busy: busy || !goalCommand,
+    if (promptEcho && session && !session.sessionName && !session.sessionTitle
+      && ((!session.messageCount && !state.messages.length) || retryTitleFor === session.sessionId)) {
+      titleCandidate = { sessionId: session.sessionId, promptId: promptEcho.id, revision: conversationRevision, completed: false };
+    }
+    set({ submitting: true, busy: busy || (!goalCommand && !resume),
       ...(!commandOverride && { draftText: "", draftImages: clearedImages }), ...(promptEcho && { promptEcho }) });
     let accepted = false;
     try {
+      // A resume can interrupt a running turn. Let agent_start/end own its busy state.
+      if (resume) {
+        await omp.send({ type: "resume" });
+        accepted = true;
+        return;
+      }
       // Goal lifecycle commands must not mark an idle session as streaming.
       if (goalCommand) {
         if (draftImages.length) throw new Error("Goal commands do not accept image attachments.");
@@ -1176,12 +1221,6 @@ const runtime = create<AppState>()((set, get) => ({
       if (response.data?.agentInvoked === false) {
         set((state) => ({ busy: false, promptEcho: state.promptEcho === promptEcho ? undefined : state.promptEcho }));
         await get().refreshAll();
-      }
-      if (shouldTitle) {
-        const name = firstLine(trimmed, 64);
-        await omp.send({ type: "set_session_name", name }).catch(() => {});
-        await get().refreshState();
-        await get().loadSessions();
       }
     } catch (error) {
       pushToast(set, "error", describeError(error));
@@ -1259,6 +1298,7 @@ const runtime = create<AppState>()((set, get) => ({
   renameSession: async (name) => {
     const value = name.trim();
     if (!value) return;
+    titleCandidate = titleRequest = retryTitleFor = undefined;
     try {
       await omp.send({ type: "set_session_name", name: value });
       await get().refreshState();
@@ -1267,6 +1307,14 @@ const runtime = create<AppState>()((set, get) => ({
       pushToast(set, "error", describeError(error));
     }
   },
+
+  regenerateTitle: async (runtimeId, path, cwd) => {
+    const target = runtimeId !== undefined ? runtimes.get(runtimeId)?.store
+      : findRuntimeBySession(path, remote)?.store ?? await openRuntime(cwd, path, undefined, remote);
+    if (!target || (path && findRuntimeBySession(path, remote)?.store !== target)) return;
+    await target.getState().requestTitle();
+  },
+  requestTitle: () => generateTitle(false),
 
   fetchModels: async (force = false) => {
     const { cwd, preferences, status } = get();
@@ -1486,6 +1534,13 @@ const runtime = create<AppState>()((set, get) => ({
       case "command_output": {
         const text = typeof frame.text === "string" ? frame.text.trim() : "";
         if (!text) return;
+        if (titleRequest && /^(Session renamed to |Could not generate a session title\.|Rename failed:|Session name not changed)/.test(text)) {
+          const request = titleRequest;
+          titleRequest = undefined;
+          if (request.canRetry && text.startsWith("Could not generate")) retryTitleFor = get().session?.sessionId;
+          if (!request.automatic && !text.startsWith("Session renamed to ")) pushToast(set, "warning", text);
+          return;
+        }
         // Some runtime versions emit a plain "… failed:" message instead
         // of the conventional "Error:" prefix.
         const isError = /^(?:Error:\s|[^:\r\n]*\bfailed:\s)/i.test(text);
@@ -1508,6 +1563,17 @@ const runtime = create<AppState>()((set, get) => ({
       }
       case "prompt_result": {
         const result = frame as unknown as PromptResultFrame;
+        if (result.id?.startsWith("ompd-title-")) {
+          if (result.status !== "completed" && result.id === titleRequest?.id) {
+            if (!titleRequest.automatic) pushToast(set, "error", result.error?.message ?? "Could not generate a title.");
+            titleRequest = undefined;
+          }
+          return;
+        }
+        if (titleCandidate && result.id === titleCandidate.promptId) {
+          if (result.agentInvoked && result.status === "completed") titleCandidate.completed = true;
+          else titleCandidate = undefined;
+        }
         // Internal extension commands must not change user prompt state or trigger refreshes.
         if (result.id?.startsWith(historyPromptPrefix)) {
           const reply = remoteHistoryReplies.get(result.id.slice(historyPromptPrefix.length));
@@ -1529,12 +1595,19 @@ const runtime = create<AppState>()((set, get) => ({
         if (!result.agentInvoked) {
           void get().refreshAll();
           void get().loadSessions();
+        } else if (result.sessionSettled && titleCandidate?.completed) {
+          void refreshSettledSession();
         }
         return;
       }
+      case "session_info_update":
+        if (frame.sessionId !== get().session?.sessionId || typeof frame.title !== "string") return;
+        void get().refreshState();
+        void get().loadSessions();
+        return;
       case "session_settled":
         set({ busy: false });
-        void get().refreshAll();
+        void refreshSettledSession();
         void get().loadSessions();
         return;
       case "config_update":
@@ -1863,6 +1936,7 @@ function handleExtensionRequest(request: ExtensionUIRequest, set: SetState, get:
         const entry = runtimes.get(id);
         if (entry) entry.path = path;
         ++conversationRevision;
+        titleCandidate = titleRequest = retryTitleFor = undefined;
         subagentRefresh = undefined;
         subagentMessageRequests.clear();
         runtimeModifiedTimes.set(id, Date.now());
@@ -1949,6 +2023,11 @@ function setTitle(title: string) {
 omp.on((event) => runtime.getState().handleEvent(event));
 runtime.subscribe((state, previous) => {
   if (remoteHistoryReplies.size && (state.status !== "ready" || state.cwd !== previous.cwd)) cancelRemoteHistory();
+  if (remote && previous.cwd && state.cwd !== previous.cwd) {
+    for (const message of previous.messages) {
+      if (message.role === "assistant" && !remoteMessageDirectories.has(message)) remoteMessageDirectories.set(message, previous.cwd);
+    }
+  }
   void syncModelDefaults();
 });
 runtimeDisposers.set(runtime, async () => {
@@ -2068,6 +2147,15 @@ function publishActiveRuntime(active: AppState, openSessions = useAppStore.getSt
     sessionsLoading: !active.remote && navigation.sessionsLoading }, true);
 }
 
+function displayTitle(state: AppState) {
+  const title = sessionTitle(state.session, "");
+  if (title) return title;
+  const first = state.messages.find((message) => message.role === "user" && !message.synthetic)
+    ?? state.pending.find(({ message }) => message.role === "user" && !message.synthetic)?.message
+    ?? state.promptEcho?.message;
+  return (first && firstLine(stripPrivateUse(messagePlainText(first)), 64)) || "Untitled session";
+}
+
 function publishRuntimes() {
   const { sessionListing } = useSessionNavigation.getState();
   const openSessions = [...runtimes].filter(([, { store, path }]) =>
@@ -2081,7 +2169,7 @@ function publishRuntimes() {
       path: sessionPath,
       cwd: state.cwd,
       remote: state.remote,
-      title: sessionTitle(state.session),
+      title: displayTitle(state),
       modifiedMs: Math.max(runtimeModifiedTimes.get(id) ?? 0, state.remote ? 0 :
         sessionListing?.sessions.find((session) => sessionPathKey(session.path) === pathKey)?.modifiedMs ?? 0),
       busy: state.busy || Boolean(state.localExecution || state.session?.hasPendingAsyncWork),
@@ -2090,6 +2178,9 @@ function publishRuntimes() {
     };
   });
   const active = activeRuntime.getState();
+  const title = openSessions.find((entry) => entry.id === active.activeRuntimeId)?.title;
+  const windowTitle = title ? `${title} — omp-d` : "omp-d — Oh My Pi";
+  if (document.title !== windowTitle) document.title = windowTitle;
   publishActiveRuntime(active, openSessions);
   persistActiveRuntime(active);
 }
@@ -2165,12 +2256,12 @@ function selectRuntime(id: number, added = false) {
   if (previous.remote && state.remote && !added) {
     if (state === previous) return;
     // Switching among open SSH sessions changes selection, not sidebar summaries.
+    document.title = `${displayTitle(state)} — omp-d`;
     publishActiveRuntime(state);
     persistActiveRuntime(state);
   } else {
     publishRuntimes();
   }
-  document.title = `${sessionTitle(state.session)} — omp-d`;
   const navigation = useSessionNavigation.getState();
   if (state.status === "ready" && !navigation.switchingProject && !navigation.switchingWorktree && !navigation.sessionsLoading) void state.loadSessions();
 }

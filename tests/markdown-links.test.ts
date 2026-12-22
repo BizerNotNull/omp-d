@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Markdown } from "../src/components/app/Markdown";
+import { RemoteFilesContext } from "../src/components/app/RemoteFileLink";
+import { RemoteMarkdown } from "../src/components/app/RemoteMarkdown";
 import { markdownFilePath } from "../src/lib/markdown-file-path";
 
 const windowsCwd = "D:\\project\\worktree";
@@ -33,4 +35,33 @@ test("Markdown exposes local links without navigable hrefs and preserves safe we
   }
   expect(html).toContain('href="https://example.test/"');
   expect(html).not.toContain("javascript:");
+});
+
+test("remote Markdown previews cannot fetch embeds or navigate the desktop", () => {
+  const html = renderToStaticMarkup(createElement(RemoteMarkdown, {
+    basePath: "/work/docs/file.md",
+    text: "[source](../main.ts) [external](https://example.test/) ![tracking](https://example.test/pixel) <script>bad()</script>",
+    onOpen: () => { throw new Error("Opened a link without a click"); },
+  }));
+  expect(html).toContain('title="/work/main.ts"');
+  expect(html).not.toMatch(/<img|<script|href=|src=/);
+});
+
+test("SSH links resolve against the message directory without local navigation or eager reads", () => {
+  const unexpected = () => { throw new Error("File action during render"); };
+  const render = (destination: string) => renderToStaticMarkup(createElement(RemoteFilesContext.Provider, {
+    value: { destination, cwd: "/new", open: unexpected, add: unexpected, error: unexpected },
+  }, createElement(Markdown, {
+    cwd: "/original",
+    text: "日志：/var/log/app.log，查看 `src/main.ts:42:8` 和 [配置](./config.json#L2)。\n\n[web](https://example.test/x) [invalid](file://server/share) [drive](C:/tmp/x.txt)\n\n```sh\ncat /tmp/not-a-link\n```",
+  })));
+  for (const host of ["alpha", "beta"]) {
+    const html = render(host);
+    for (const path of ["/var/log/app.log", "/original/src/main.ts", "/original/config.json"]) {
+      expect(html).toContain(`title="${host}: ${path}"`);
+    }
+    expect(html.match(/href="[^"]*"/g)).toEqual(['href="https://example.test/x"']);
+    expect(html).not.toContain("Ctrl + click");
+    expect(html).not.toContain(`${host}: /tmp/not-a-link`);
+  }
 });

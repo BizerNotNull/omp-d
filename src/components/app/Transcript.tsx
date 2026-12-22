@@ -22,6 +22,7 @@ import {
 } from "@/lib/omp/format";
 import { cn } from "@/lib/utils";
 import { Markdown } from "./Markdown";
+import { remoteMessageDirectories } from "@/lib/remote-preview";
 import { ToolCard } from "./ToolCard";
 import { ContentImage } from "./ContentImage";
 import welcomeTips from "./tips.json";
@@ -476,7 +477,7 @@ function AssistantBlock({
   streaming: boolean;
   repetition?: ErrorRepetition;
 }) {
-  const cwd = useAppStore((state) => state.cwd);
+  const cwd = useAppStore((state) => remoteMessageDirectories.get(message) ?? state.cwd);
   const blocks = Array.isArray(message.content) ? message.content : [];
   const hasVisible = hasVisibleAssistantContent(message);
   const hasText = blocks.some(

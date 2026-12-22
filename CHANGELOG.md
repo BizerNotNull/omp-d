@@ -2,11 +2,10 @@
 
 ## Unreleased
 
-### Changed
-- Fit Mermaid diagrams within the chat window. Click a diagram to enlarge it or fit it again
-- Open new SSH conversations faster by preparing one spare session in the active remote workspace
-- Show session titles in a single sidebar row without the branch, path, or timestamp
+### Added
+- Open remote files from SSH reply paths, browse and search remote files, preview and download files, and edit text with conflict detection
+- Continue the current conversation without adding a user message by sending a standalone period; interrupt an active turn first
 
-### Fixed
-- SSH session history now loads when the agent acknowledges the request before returning the session list
-- Keep empty sessions out of the sidebar and show new conversations at the top when you send the first message
+### Changed
+- Generate session titles from the first conversation turn and allow title regeneration from the session context menu
+- Fit Mermaid diagrams within the chat window and allow enlarging or refitting them

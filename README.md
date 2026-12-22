@@ -63,8 +63,12 @@ Reconnect starts a new process and restores the saved conversation, not a
 running turn or an existing TUI. **SSH terminal** opens a separate remote shell
 in the workspace, and the Inspector shows Git changes read from the host. Both
 use the same trusted SSH host. Git changes cannot be staged or committed over
-SSH; use the SSH terminal. File links in agent output open a read-only remote
-preview, and Settings reads and writes the host's global omp configuration.
+SSH; use the SSH terminal. Click a path in a reply, such as `src/main.ts:42:8`,
+or use **Remote files** in the title bar to browse the SSH host. Files open
+read-only in tabs. Right-click a path to download it or add it to the draft.
+To change a text file, choose **Edit** and save explicitly. If the remote
+version changed, review it before saving again.
+Settings reads and writes the host's global omp configuration.
 Provider sign-in and local file opening stay unavailable for an SSH workspace.
 
 ## Build

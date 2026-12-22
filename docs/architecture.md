@@ -139,9 +139,11 @@ blocking reader, writer and child-wait workers. Input has a bounded queue;
 dimensions are validated before opening or resizing a PTY.
 An SSH terminal uses the same host validation and key/host-verification policy
 as the RPC connection, with a remote PTY instead of the RPC stdio transport.
-File links in remote output resolve against the remote workspace and read one
-absolute path after segment validation, capped at 1 MiB; output stays in a
-plain preview and never enters the local opener. The SSH connect dialog lists
+Remote links, inline paths and plain paths resolve against the conversation's
+SSH workspace. Tabs belong to the runtime and host. Rendering a link does not
+read the file. Preview requests use bounded pages and never use the local
+opener. Only an explicit action adds text to the draft, downloads a copy or
+saves an edit after a version check. The SSH connect dialog lists
 immediate subdirectories with `ls -1p` under the same path validation, capped at
 2,000 entries, to choose a workspace without typing it.
 
@@ -300,9 +302,10 @@ while restore is pending and after omp reports its session file.
   including events received before the start invoke resolves.
 - Stop/restart affects the selected runtime only. App exit stops every child.
 - Rename: `set_session_name`, then refresh state and the bucket list.
-- First prompt auto-title: if the session has no name and no messages, the first
-  prompt text (first line, 64 chars) is sent as `set_session_name` after the
-  prompt is acknowledged.
+- New conversations show a temporary first-message preview. After the first
+  successful turn settles, an unnamed conversation requests a background title
+  from omp's built-in `/rename`. The sidebar also offers **Regenerate title**
+  for existing sessions. Manual names are never replaced automatically.
 - Restart: `restart()` re-spawns only that runtime via `connect`, then reopens
   its remembered `sessionFile` with `switch_session`.
 - Runtime relocation (`/wt`, `/move`): both `config_update` and local

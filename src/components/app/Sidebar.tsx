@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { CircleAlert, LoaderCircle, MessageSquarePlus, Pencil, Pin } from "lucide-react";
+import { ContextMenu } from "@base-ui/react/context-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -25,6 +27,7 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
   const newSession = useAppStore((state) => state.newSession);
   const switchSession = useAppStore((state) => state.switchSession);
   const renameSession = useAppStore((state) => state.renameSession);
+  const regenerateTitle = useAppStore((state) => state.regenerateTitle);
   const selectRuntime = useAppStore((state) => state.selectRuntime);
   const openSessions = useAppStore((state) => state.openSessions);
   const scope = useSessionNavigation((state) => state.worktreeScope);
@@ -182,7 +185,8 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
               : remote ? item.path === session?.sessionFile : sessionPathKey(item.path) === sessionPathKey(session?.sessionFile);
             const pinned = !remote && pinnedKeys.has(sessionPathKey(item.path));
             return <div role="listitem" key={item.key} style={{ position: "absolute", top: (start + offset) * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0 }} className="pb-1">
-              <div className={cn("group flex h-full min-w-0 items-center rounded-lg", current ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60")}>
+              <ContextMenu.Root>
+              <ContextMenu.Trigger className={cn("group flex h-full min-w-0 items-center rounded-lg", current ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60")}>
                 <button type="button" disabled={conversationPending} aria-current={current ? "page" : undefined} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" title={`${item.title}\n${remote ? `${remote.destination}:` : ""}${item.cwd}`} onClick={(event) => {
                   // A refresh can move a different row under the pointer between clicks.
                   if (event.detail > 1 || current) return;
@@ -200,13 +204,24 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
                 </button>
                 {current && !conversationPending && status === "ready" && (
                   <button type="button" aria-label={`Rename session: ${item.title}`} title="Rename session"
-                    onClick={() => setRenameDraft({ runtimeId: activeRuntimeId, value: session?.sessionName ?? "" })}
+                    onClick={() => setRenameDraft({ runtimeId: activeRuntimeId, value: session?.sessionName ?? session?.sessionTitle ?? "" })}
                     className="mr-1 shrink-0 rounded p-1.5 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring">
                     <Pencil aria-hidden="true" className="size-3" />
                   </button>
                 )}
                 {!remote && item.path && <button type="button" aria-label={`${pinned ? "Unpin" : "Pin"} session ${item.title}`} aria-pressed={pinned} onClick={() => togglePin(item.path)} className={cn("mr-1.5 shrink-0 rounded p-1.5 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring", !pinned && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")}><Pin aria-hidden="true" className={cn("size-3", pinned && "fill-current")} /></button>}
-              </div>
+              </ContextMenu.Trigger>
+              <ContextMenu.Portal>
+                <ContextMenu.Positioner className="z-50 outline-none">
+                  <ContextMenu.Popup aria-label="Session actions" className="min-w-40 rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-none">
+                    <DropdownMenuItem disabled={conversationPending || item.runtime?.busy || (item.runtime && item.runtime.status !== "ready")}
+                      onClick={() => void regenerateTitle(item.runtime?.id, item.path, item.cwd)}>
+                      Regenerate title
+                    </DropdownMenuItem>
+                  </ContextMenu.Popup>
+                </ContextMenu.Positioner>
+              </ContextMenu.Portal>
+              </ContextMenu.Root>
             </div>;
           })}
         </div>

@@ -9,6 +9,7 @@ import type { Model, StartOptions } from "@/lib/omp/types";
 import { splitExtraArgs } from "@/lib/omp/model-catalog";
 import { ModelRolesPanel } from "./ModelRolesPanel";
 import { ModelPolicyPanel } from "./ModelPolicyPanel";
+import { ResizablePanel } from "./ResizablePanel";
 import { useModelSettings } from "./useModelSettings";
 import { pickerDetailClass, pickerRowClass } from "./picker-styles";
 
@@ -206,12 +207,13 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
             </Button>
             <h1 id="model-page-title" className="text-sm font-medium">Models</h1>
           </div>
-          {!remote && <nav aria-label="Model workspace" className="col-span-full row-start-2 flex min-w-0 gap-2 overflow-x-auto md:col-span-1 md:col-start-2 md:row-start-1">
-            {views.map(([value, label]) => <button key={value} type="button" aria-current={view === value ? "page" : undefined}
+          <nav aria-label="Model workspace" className="col-span-full row-start-2 flex min-w-0 gap-2 overflow-x-auto md:col-span-1 md:col-start-2 md:row-start-1">
+            {views.map(([value, label]) => remote && value === "policy" ? null : <button key={value} type="button" aria-current={view === value ? "page" : undefined}
               disabled={settings.busy || Boolean(changing)} onClick={() => { setView(value); if (value !== "models") setSettingsOpened(true); }}
               className={cn("shrink-0 border-b-2 px-1.5 py-2.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:py-3.5",
                 value === view ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>{label}</button>)}
-          </nav>}
+          </nav>
+          {remote && view === "roles" && <span className="col-start-2 row-start-1 truncate text-right text-xs text-muted-foreground md:col-start-3" title={remote.destination}>SSH · {remote.destination}</span>}
           {view === "models" && <div className="col-start-2 row-start-1 flex min-w-0 items-center justify-end gap-2 md:col-start-3 md:max-w-xs">
             <div className="min-w-0 text-right">
               <p className="text-xs text-muted-foreground">{savedModel ? "Global model" : "Current model"}</p>
@@ -229,7 +231,7 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
       </header>
 
       {view === "models" && <div className="mx-auto flex min-h-0 w-full max-w-screen-2xl flex-1">
-        <aside aria-label="Filter models by provider" className="hidden min-h-0 w-40 shrink-0 flex-col border-r border-sidebar-border bg-sidebar/40 md:flex lg:w-44">
+        <ResizablePanel panel="providers" label="Filter models by provider" className="relative hidden min-h-0 shrink-0 flex-col border-r border-sidebar-border bg-sidebar/40 md:flex">
           <h2 className="px-3 pt-3 pb-1.5 text-[11px] font-medium text-muted-foreground">Providers</h2>
           <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain px-2 pb-2">
             {providerButton("", "All available", catalog.available)}
@@ -240,7 +242,7 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
               {catalog.setupProviders.map(([id]) => providerButton(id, id))}
             </>}
           </div>
-        </aside>
+        </ResizablePanel>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-1.5 px-3 pt-2 md:grid-cols-[minmax(0,24rem)_7rem_auto] md:justify-start">
             <SearchInput className="col-span-full md:col-span-1" ref={searchRef} aria-label="Search models" aria-controls={listId} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
@@ -332,9 +334,9 @@ export function ModelPicker({ onClose, onLoginRequest, active = true }: { onClos
               {rolesError && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1"><p role="alert" className="text-xs text-destructive">{rolesError}</p>{refresh}</div>}
               <ModelRolesPanel entries={settings.entries} busy={settings.busy} stale={settings.stale} onReload={settings.reload} onSave={settings.save} models={catalog.entries} roles={roles} />
             </div>
-            <div className={view === "policy" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+            {!remote && <div className={view === "policy" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
               <ModelPolicyPanel entries={settings.entries} busy={settings.busy || Boolean(settings.stale)} onSave={settings.save} currentModel={current} currentAutoCompaction={session?.autoCompactionEnabled} />
-            </div>
+            </div>}
           </>}
         </div>
       </div>}

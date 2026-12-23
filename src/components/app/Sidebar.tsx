@@ -11,12 +11,13 @@ import { useAppStore } from "@/lib/omp/store";
 import { sessionPathKey, useSessionNavigation } from "@/lib/omp/navigation";
 import { stripPrivateUse } from "@/lib/omp/format";
 import { WorktreeSelector } from "./WorktreeSelector";
+import { ResizablePanel, type CollapseState } from "./ResizablePanel";
 import { ProjectSelector } from "./ProjectSelector";
 import { useRemoteSessionHistory } from "./useRemoteSessionHistory";
 
 const ROW_HEIGHT = 36;
 
-export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputElement>; onOpenRemote: () => void }) {
+export function Sidebar({ searchRef, onOpenRemote, collapse }: { searchRef: Ref<HTMLInputElement>; onOpenRemote: () => void; collapse: CollapseState }) {
   const cwd = useAppStore((state) => state.cwd);
   const remote = useAppStore((state) => state.remote);
   const status = useAppStore((state) => state.status);
@@ -158,7 +159,7 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
   const listLabel = remote ? "SSH sessions" : query ? "Search results" : "Recent sessions";
 
   return (
-    <aside aria-label="Project and session navigation" className="flex w-[280px] min-w-0 max-w-[70vw] shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
+    <ResizablePanel panel="sessions" collapse={collapse} label="Project and session navigation" className="relative flex min-w-0 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
       <div className="shrink-0 space-y-3 border-b border-sidebar-border px-3 pt-4 pb-3">
         <ProjectSelector onOpenRemote={onOpenRemote} />
         <p className="truncate px-1 text-[10px] text-muted-foreground" title={switchingProject ?? project}>{switchingProject ?? (project || "Open a folder to get started")}</p>
@@ -252,6 +253,6 @@ export function Sidebar({ searchRef, onOpenRemote }: { searchRef: Ref<HTMLInputE
           </form>
         </DialogContent>
       </Dialog>
-    </aside>
+    </ResizablePanel>
   );
 }

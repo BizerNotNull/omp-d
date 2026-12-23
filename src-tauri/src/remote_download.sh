@@ -23,7 +23,7 @@ if [ -z "$p" ]; then
 fi
 
 if [ ! -f "$p" ]; then
-  echo "Cannot download the remote file." >&2
+  echo "File not found on this SSH host. Temporary files may have expired or exist only in a separate sandbox." >&2
   exit 1
 fi
 

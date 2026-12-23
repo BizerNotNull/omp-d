@@ -89,7 +89,7 @@ export function useModelSettings(options: StartOptions | undefined) {
       setState({ entries: refreshed?.entries ?? entries, error: failure, notice, stale: !refreshed });
       return saved === writes.length && Boolean(refreshed);
     } finally {
-      if (saved) invalidateCatalog();
+      if (saved && !options.remote) invalidateCatalog();
       if (ticket === scope.current) {
         saving.current = false;
         setBusy(false);

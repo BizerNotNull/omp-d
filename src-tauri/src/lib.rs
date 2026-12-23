@@ -11,6 +11,9 @@ mod rpc_frame;
 mod sessions;
 mod settings;
 mod ssh;
+mod config_file;
+mod model_providers;
+mod system_prompt;
 mod terminal;
 
 use agent::{AgentState, StartOptions};
@@ -251,6 +254,10 @@ pub fn run() {
                 model_roles,
                 plan_usage,
                 native_settings,
+                model_providers::read_model_providers,
+                model_providers::write_model_providers,
+                system_prompt::read_system_prompt,
+                system_prompt::write_system_prompt,
                 native_setting_write,
                 auth_start,
                 auth_send,

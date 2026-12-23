@@ -334,15 +334,13 @@ fn directories_from_git(cwd: &Path, output: Output) -> Result<(PathBuf, Vec<Sess
 
 /// `~/.omp/agent/sessions` (honors `PI_CODING_AGENT_DIR`).
 pub fn sessions_root() -> PathBuf {
-    if let Some(dir) = std::env::var_os("PI_CODING_AGENT_DIR") {
-        let dir = PathBuf::from(dir);
-        return dir.join("sessions");
-    }
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
+    agent_dir().join("sessions")
+}
+
+pub(crate) fn agent_dir() -> PathBuf {
+    std::env::var_os("PI_CODING_AGENT_DIR")
         .map(PathBuf::from)
-        .unwrap_or_default();
-    home.join(".omp").join("agent").join("sessions")
+        .unwrap_or_else(|| home_dir().join(".omp").join("agent"))
 }
 
 fn home_dir() -> PathBuf {

@@ -53,6 +53,8 @@ login shell and an installed, configured `omp`. Verify the host key and set up
 non-interactive key authentication with `ssh` first; the app does not accept
 unknown host keys or prompt for passwords. It starts a separate remote `omp`
 process for each session and uses its remote credentials and configuration.
+Use **Models → Roles & fallbacks** to assign models to roles and edit fallback
+chains. Global edits apply to the remote account, not your local configuration.
 
 Local and SSH sessions can run at the same time. Remote session files stay on
 the host. Search saved sessions in the SSH workspace sidebar, or use
@@ -66,6 +68,8 @@ use the same trusted SSH host. Git changes cannot be staged or committed over
 SSH; use the SSH terminal. Click a path in a reply, such as `src/main.ts:42:8`,
 or use **Remote files** in the title bar to browse the SSH host. Files open
 read-only in tabs. Right-click a path to download it or add it to the draft.
+Links like `sandbox:/tmp/report.json` open `/tmp/report.json` on the current
+SSH host. Files stored only in a provider's separate sandbox are not accessible.
 To change a text file, choose **Edit** and save explicitly. If the remote
 version changed, review it before saving again.
 Settings reads and writes the host's global omp configuration.
@@ -90,6 +94,17 @@ configuration. Reload discards unsaved drafts. Restart the agent after saving
 to apply changes to the running session. Terminal appearance options configure
 the TUI, not the desktop renderer. Launcher `--config` overlays cannot be edited
 or included in queries through the native config CLI; the page warns when used.
+
+**Third-party models** edits the local agent's `models.yml` (or an existing
+`models.yaml`). Add a provider, choose its API and authentication, then enter
+model IDs and optional token limits. Prefer an environment variable name:
+literal keys are stored in plain text. Existing keys stay hidden. Saving
+preserves advanced fields but reformats YAML and removes comments. Restart
+the local agent to apply changes.
+
+**Local system prompt** edits `~/.omp/agent/APPEND_SYSTEM.md` (or
+`$PI_CODING_AGENT_DIR/APPEND_SYSTEM.md`). Save, then restart the local agent
+to use the updated instructions. This does not change SSH hosts.
 The **Desktop & runtime** section has binary, model, extra arguments, theme and
 process diagnostics.
 

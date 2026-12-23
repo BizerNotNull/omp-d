@@ -14,7 +14,7 @@ const linePosition = /^(.*?):(\d+)(?::(\d+))?(?:-(\d+))?$/;
 const fragmentPosition = /^L(\d+)(?:C(\d+))?(?:-L?(\d+))?$/i;
 
 // Require a token boundary: never turn the tail of a URL or flag into a file.
-const pathToken = /(?<![^\s"'`(<[【（「《：，、])(?:file:\/\/[^\s"'`<>()[\]{}|\\，。、；：！？（）【】「」『』《》…]+|[\p{L}\p{N}\p{M}_.~%\-]*\/[\p{L}\p{N}\p{M}_.~%\-/]+)(?::\d+(?::\d+)?(?:-\d+)?)?(?:#L\d+(?:C\d+)?(?:-L?\d+)?)?(?=$|[\s"'`>()[\]{}.,;，。、；：！？（）【】「」『』《》…])/gu;
+const pathToken = /(?<![^\s"'`(<[【（「《：，、])(?:(?:file:\/\/|sandbox:\/)[^\s"'`<>()[\]{}|\\，。、；：！？（）【】「」『』《》…]+|[\p{L}\p{N}\p{M}_.~%\-]*\/[\p{L}\p{N}\p{M}_.~%\-/]+)(?::\d+(?::\d+)?(?:-\d+)?)?(?:#L\d+(?:C\d+)?(?:-L?\d+)?)?(?=$|[\s"'`>()[\]{}.,;，。、；：！？（）【】「」『』《》…])/giu;
 const barePathBody = /^[\p{L}\p{N}\p{M}_.~%\-/]+$/u;
 const spacedPathBody = /^[\p{L}\p{N}\p{M}_.~%\-/ ]+$/u;
 const trailingPunctuation = /[.,;:，。、；：！？…）】」』》〉]+$/;
@@ -133,9 +133,12 @@ function parseReference(value: string, href: boolean, allowSpaces = false): Refe
     if (!path) return;
     return { path, line: position.line, column: position.column, fileUrl: true };
   }
+  // A sandbox link names a path on the active SSH host, never a new authority.
+  const sandbox = /^sandbox:(?:\/\/)?(?=\/(?!\/))/i.exec(text);
+  if (sandbox) text = text.slice(sandbox[0].length);
   if (scheme.test(text) || networkPath.test(text)) return;
 
-  if (href) {
+  if (href || sandbox) {
     text = decodePercent(text);
     if (!text || controlCharacter.test(text) || text.includes("\\") || networkPath.test(text) || scheme.test(text)) return;
   } else if (!looksLikeBarePath(text, allowSpaces)) {

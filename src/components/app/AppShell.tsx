@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { FolderOpen, LoaderCircle, PanelRight } from "lucide-react";
+import { FolderOpen, LoaderCircle } from "lucide-react";
 import { RemoteFilesContext } from "./RemoteFileLink";
 import { useRemoteFiles } from "./RemoteFilesPanel";
 import { invoke } from "@/lib/diagnostics";
@@ -32,6 +32,25 @@ import type { TerminalTarget } from "@/lib/terminal/session";
 const TerminalPanel = lazy(() => import("./TerminalPanel").then((module) => ({ default: module.TerminalPanel })));
 type TerminalKind = "local" | "ssh";
 
+function LayoutToggle({ side, label, open, onClick }: {
+  side: "left" | "bottom" | "right";
+  label: string;
+  open: boolean;
+  onClick: () => void;
+}) {
+  const transform = side === "right" ? "rotate(180 10 10)" : side === "bottom" ? "rotate(-90 10 10)" : undefined;
+  return <Button variant="ghost" size="icon-sm" className="size-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
+    onClick={onClick} aria-label={label} aria-pressed={open} title={label}>
+    <svg aria-hidden="true" viewBox="0 0 20 20" className="size-[18px]" fill="none" stroke="currentColor" strokeWidth="1.6">
+      <rect x="2" y="2" width="16" height="16" rx="2.5" />
+      <g transform={transform}>
+        <path d="M8 2v16" />
+        {open && <rect x="2" y="2" width="6" height="16" rx="1.5" stroke="none" fill="currentColor" />}
+      </g>
+    </svg>
+  </Button>;
+}
+
 interface PendingGitAction {
   cwd: string;
   workspace: string;
@@ -62,6 +81,8 @@ export function AppShell() {
   const [loginProvider, setLoginProvider] = useState<string>();
   const preferences = useAppStore((state) => state.preferences);
   const [panelOpen, setPanelOpen] = useState(true);
+  const [sessionsCollapsed, setSessionsCollapsed] = useState(false);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [authRevision, setAuthRevision] = useState(0);
   const usage = usePlanUsage(inspectorCwd, preferences.binary, preferences.extraArgs, authRevision, usageOpen);
@@ -202,6 +223,7 @@ export function AppShell() {
       return;
     }
     setPanelOpen(true);
+    setInspectorCollapsed(false);
     setUsageOpen(true);
     void usage.refresh(true);
   }
@@ -211,11 +233,16 @@ export function AppShell() {
     setModelsOpen(true);
   }
 
+  function focusSessionSearch() {
+    setSessionsCollapsed(false);
+    requestAnimationFrame(() => sessionSearchRef.current?.focus());
+  }
+
   function resumeSession(query: string) {
     const app = useAppStore.getState();
     if (app.remote) {
       if (query) void app.switchSession(query);
-      else sessionSearchRef.current?.focus();
+      else focusSessionSearch();
       return;
     }
     const path = sessionPathKey(query);
@@ -233,7 +260,7 @@ export function AppShell() {
       return;
     }
     navigation.setQuery(query);
-    sessionSearchRef.current?.focus();
+    focusSessionSearch();
   }
 
   function completeLogin() {
@@ -251,29 +278,31 @@ export function AppShell() {
           onOpenSettings={openSettings}
           actions={cwd && !modelsOpen && !conversationLoading && (
             <>
-            {files.context && <Button variant="ghost" size="icon-sm" className={cn("size-7 shrink-0 rounded-md text-muted-foreground", files.open && "bg-muted text-foreground")}
-              onClick={files.toggle} aria-label="Remote files" aria-pressed={files.open} title="Remote files">
+            {files.context && <Button variant="ghost" size="icon-sm" className={cn("size-7 shrink-0 rounded-md text-muted-foreground", files.open && !files.collapsed && "bg-muted text-foreground")}
+              onClick={files.toggle} aria-label="Remote files" aria-pressed={files.open && !files.collapsed} title="Remote files">
               <FolderOpen aria-hidden="true" className="size-4" />
             </Button>}
-            <Button variant="ghost" size="icon-sm"
-              className={cn("size-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground", panelOpen && !files.open && "bg-muted text-foreground")}
-              onClick={() => {
-                if (files.open) files.toggle();
-                if (panelOpen && !files.open) closePanel();
-                else setPanelOpen(true);
-              }}
-              aria-label="Toggle activity panel"
-              aria-pressed={panelOpen && !files.open}
-              title="Toggle Inspector"
-            >
-              <PanelRight aria-hidden="true" className="size-4" />
-            </Button>
+            <div role="group" aria-label="Layout" className="flex items-center">
+              <LayoutToggle side="left" label="Toggle left sidebar" open={!sessionsCollapsed}
+                onClick={() => setSessionsCollapsed(!sessionsCollapsed)} />
+              <LayoutToggle side="bottom" label="Toggle terminal" open={terminalVisible} onClick={toggleTerminal} />
+              <LayoutToggle side="right" label="Toggle right sidebar"
+                open={files.open ? !files.collapsed : panelOpen && !inspectorCollapsed}
+                onClick={() => {
+                  if (files.open) files.setCollapsed(!files.collapsed);
+                  else if (panelOpen && !inspectorCollapsed) closePanel();
+                  else {
+                    setInspectorCollapsed(false);
+                    setPanelOpen(true);
+                  }
+                }} />
+            </div>
             </>
           )}
         />}
         {!cwd && <Welcome onOpenRemote={() => setRemoteDialog(true)} />}
         {cwd && <div className="relative flex min-h-0 flex-1">
-          {!modelsOpen && <Sidebar searchRef={sessionSearchRef} onOpenRemote={() => setRemoteDialog(true)} />}
+          {!modelsOpen && <Sidebar collapse={[sessionsCollapsed, setSessionsCollapsed]} searchRef={sessionSearchRef} onOpenRemote={() => setRemoteDialog(true)} />}
           <main className="relative flex min-w-0 flex-1 flex-col">
             {modelsOpen && <div className={loginProvider ? "hidden" : "flex min-h-0 flex-1 flex-col"}><ModelPicker active={!settingsOpen && !loginProvider} onClose={() => setModelsOpen(false)} onLoginRequest={setLoginProvider} /></div>}
             {modelsOpen && loginProvider && !remote && <ProviderLogin key={`${cwd}:${loginProvider}`} provider={loginProvider} options={{ cwd, binary: preferences.binary.trim() || "omp", extraArgs: splitExtraArgs(preferences.extraArgs) }} onBack={() => setLoginProvider(undefined)} onSuccess={completeLogin} />}
@@ -298,7 +327,7 @@ export function AppShell() {
           </main>
           {files.render(!modelsOpen && !conversationLoading && !settingsOpen)}
           {panelOpen && !modelsOpen && !files.open && (
-            <RightPanel data={inspector} onInspect={inspect} onClose={closePanel}
+            <RightPanel collapse={[inspectorCollapsed, setInspectorCollapsed]} data={inspector} onInspect={inspect} onClose={closePanel}
               gitDisabled={gitDisabled} gitPending={gitPending} agentCommitDisabled={!canAgentCommit} onGitAction={requestGitAction}
               planUsage={!remote && inspectorCwd && <PlanUsagePopover usage={usage} provider={inspector.session?.model?.provider} open={usageOpen} onOpenChange={setUsageOpen} />} />
           )}

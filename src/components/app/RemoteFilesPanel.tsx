@@ -3,6 +3,7 @@ import { FolderOpen, X } from "lucide-react";
 import type { FileTarget } from "@/lib/remote-reference";
 import { useAppStore } from "@/lib/omp/store";
 import type { RemoteFiles } from "./RemoteFileLink";
+import { ResizablePanel } from "./ResizablePanel";
 
 const RemoteFileView = lazy(() => import("./RemoteFileView").then(({ RemoteFileView }) => ({ default: RemoteFileView })));
 
@@ -15,6 +16,7 @@ function scrollTabIntoView(node: HTMLButtonElement | null) {
 export function useRemoteFiles(runtime: number, destination: string | undefined, cwd: string | undefined) {
   const sessions = useAppStore((state) => state.openSessions);
   const [tabs, setTabs] = useState<Tab[]>([]);
+  const [collapsed, setCollapsed] = useState(false);
   const [discard, setDiscard] = useState<FileTarget>();
   useEffect(() => {
     setTabs((current) => {
@@ -34,6 +36,7 @@ export function useRemoteFiles(runtime: number, destination: string | undefined,
       open(target) {
         if (!owner()) return;
         setDiscard(undefined);
+        setCollapsed(false);
         setTabs((current) => {
           let found = false;
           const next = current.map((tab) => {
@@ -69,13 +72,15 @@ export function useRemoteFiles(runtime: number, destination: string | undefined,
     });
   }, []);
   function toggle() {
+    setCollapsed(false);
+    if (open && collapsed) return;
     if (!selected && files) files.open({ path: files.cwd });
     else setTabs((current) => current.map((tab) => tab === selected ? { ...tab, hidden: !tab.hidden } : tab));
   }
   function render(enabled: boolean) {
     if (!tabs.length) return null;
     const shown = enabled && open;
-    return <aside aria-label="Remote files" className={shown ? "flex w-[min(46vw,650px)] min-w-0 shrink-0 flex-col border-l bg-background max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 max-lg:w-[min(540px,100%)]" : "hidden"}>
+    return <ResizablePanel panel="files" label="Remote files" hidden={!shown} collapse={[collapsed, setCollapsed]} className="flex min-w-0 shrink-0 flex-col border-l bg-background lg:relative max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20">
       {shown && files && selected && <>
         <header className="flex h-11 shrink-0 items-center gap-1 border-b px-2 text-xs">
           <button type="button" aria-label="Browse workspace" title="Browse workspace" className="rounded p-1.5 hover:bg-muted" onClick={() => files.open({ path: files.cwd })}><FolderOpen className="size-4" /></button>
@@ -99,7 +104,7 @@ export function useRemoteFiles(runtime: number, destination: string | undefined,
           </Suspense>
         </div>;
       })}
-    </aside>;
+    </ResizablePanel>;
   }
-  return { context: files, open, toggle, render };
+  return { context: files, open, collapsed, setCollapsed, toggle, render };
 }

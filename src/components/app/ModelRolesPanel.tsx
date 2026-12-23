@@ -8,6 +8,7 @@ import type { NativeSetting } from "@/lib/omp/native-settings";
 import type { Model } from "@/lib/omp/types";
 import { cn } from "@/lib/utils";
 import { pickerRowClass } from "./picker-styles";
+import { ResizablePanel } from "./ResizablePanel";
 
 const PRIMARY = "modelRoles";
 const FALLBACKS = "retry.fallbackChains";
@@ -412,8 +413,8 @@ export function ModelRolesPanel({ entries, models, roles, busy, stale, onReload,
       }}>{name}</button>;
   }
 
-  return <section aria-labelledby={title} className="flex min-h-0 min-w-0 flex-1 overflow-hidden md:grid md:grid-cols-[13rem_minmax(0,1fr)] lg:grid-cols-[15rem_minmax(0,1fr)]">
-    <aside aria-label="Roles and fallback rules" className={cn("min-h-0 min-w-0 w-full flex-col bg-sidebar/40 md:flex md:border-r", showDetail ? "hidden" : "flex")}>
+  return <section aria-labelledby={title} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+    <ResizablePanel panel="roles" label="Roles and fallback rules" className={cn("relative min-h-0 min-w-0 w-full shrink-0 flex-col bg-sidebar/40 md:flex md:border-r", showDetail ? "hidden" : "flex")}>
       <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3">
         <h2 id={title} ref={listHeading} tabIndex={-1} className="text-xs font-medium">Roles & fallbacks</h2>
         <Button type="button" variant="ghost" size="icon-sm" aria-label="Reload settings" title="Reload settings" disabled={busy || Boolean(editing)} onClick={onReload}><RefreshCw aria-hidden="true" className="size-3.5" /></Button>
@@ -434,8 +435,8 @@ export function ModelRolesPanel({ entries, models, roles, busy, stale, onReload,
           {ruleNames.length ? ruleNames.map((name) => entryButton("rule", name)) : <p className="px-2 text-xs text-muted-foreground">{workspaceChains ? "No rules configured" : "Workspace rules unavailable"}</p>}
         </section>
       </div>
-    </aside>
-    <div className={cn("min-h-0 min-w-0 w-full flex-col md:flex", showDetail ? "flex" : "hidden")}>
+    </ResizablePanel>
+    <div className={cn("min-h-0 min-w-0 flex-1 flex-col md:flex", showDetail ? "flex" : "hidden")}>
       {editing ? <RoleEditor target={editing} models={models} roleNames={roleNames} ruleNames={ruleNames} primary={globalPrimary} chains={globalChains} busy={busy} stale={stale} onSave={onSave} onClose={closeEditor} /> : <>
         <header className="flex min-h-11 shrink-0 items-center gap-2 border-b px-3">
           <Button type="button" variant="ghost" size="icon-sm" className="md:hidden" aria-label="Back to role list" onClick={() => { nextFocus.current = "list"; setShowDetail(false); }}><ArrowLeft aria-hidden="true" /></Button>

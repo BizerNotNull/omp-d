@@ -452,7 +452,7 @@ export function RemoteFileView({ destination, target, active, onOpen, onAdd, onD
   const visibleCount = Math.ceil((viewportHeight || 600) / ROW_HEIGHT) + OVERSCAN * 2;
   const visibleEnd = Math.min(lines.length, visibleStart + visibleCount);
 
-  return <section aria-label={`Remote file ${path}`} className={cn("min-h-0 w-full min-w-[360px] max-w-[650px] flex-1 flex-col overflow-hidden bg-background", active ? "flex" : "hidden")}>
+  return <section aria-label={`Remote file ${path}`} className={cn("min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-background", active ? "flex" : "hidden")}>
     <div className="flex h-9 shrink-0 items-center gap-0.5 border-b px-1.5" onMouseDown={(event) => event.preventDefault()}>
       <Button variant="ghost" size="icon-xs" title="Refresh" aria-label="Refresh" disabled={requesting || editor !== undefined} onClick={refresh}>
         <RefreshCw aria-hidden="true" className="size-3.5" />

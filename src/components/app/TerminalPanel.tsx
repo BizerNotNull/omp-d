@@ -168,7 +168,8 @@ export function TerminalPanel({ target, open, onHide }: TerminalPanelProps) {
   const [bounds, setBounds] = useState(heightBounds);
   const previous = useRef({ open: false, hasTabs: false });
   const nextNumber = useRef(1);
-  const dragRef = useRef<{ y: number; height: number } | null>(null);
+  const dragRef = useRef<{ id: number; y: number; height: number } | null>(null);
+  const [previewHeight, setPreviewHeight] = useState<number>();
 
   const addTab = useCallback(() => {
     const tab = { id: crypto.randomUUID(), number: nextNumber.current++ };
@@ -225,7 +226,7 @@ export function TerminalPanel({ target, open, onHide }: TerminalPanelProps) {
     setMaximized(false);
     setHeight(Math.max(bounds.min, Math.min(bounds.max, next)));
   };
-  const displayedHeight = maximized ? bounds.max : height;
+  const displayedHeight = maximized ? bounds.max : previewHeight ?? height;
   const resizeKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.shiftKey ? 50 : 10;
     let next: number;
@@ -238,18 +239,28 @@ export function TerminalPanel({ target, open, onHide }: TerminalPanelProps) {
     changeHeight(next);
   };
   const resizePointer = (event: PointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
-    changeHeight(dragRef.current.height + dragRef.current.y - event.clientY);
+    const drag = dragRef.current;
+    if (drag?.id !== event.pointerId) return;
+    const next = drag.height + drag.y - event.clientY;
+    // Keep the starting height until release so a collapsed terminal can reopen at that size.
+    const collapse = next <= bounds.min - 48;
+    if (event.type === "pointerup") {
+      if (collapse) onHide();
+      else changeHeight(next);
+    } else {
+      setPreviewHeight(collapse ? 0 : Math.max(bounds.min, Math.min(bounds.max, next)));
+    }
   };
   const activeError = tabs.find((tab) => tab.id === activeId)?.error;
 
   return (
-    <section aria-label="Terminal panel" className={cn("min-h-0 flex-col border-t bg-background", maximized ? "absolute inset-0 z-20" : "relative shrink-0", open && tabs.length > 0 ? "flex" : "hidden")} style={maximized ? undefined : { height }}>
+    <section aria-label="Terminal panel" className={cn("min-h-0 flex-col border-t bg-background", maximized ? "absolute inset-0 z-20" : "relative shrink-0", open && tabs.length > 0 ? "flex" : "hidden", displayedHeight === 0 && "invisible overflow-hidden border-t-0")} style={maximized ? undefined : { height: displayedHeight }}>
       <div
         role="separator"
         aria-label="Resize terminal panel"
         aria-orientation="horizontal"
-        aria-valuemin={bounds.min}
+        aria-valuemin={0}
+        title="Drag to resize or hide terminal"
         aria-valuemax={bounds.max}
         aria-valuenow={displayedHeight}
         aria-valuetext={`${Math.round(displayedHeight)} pixels high`}
@@ -257,19 +268,19 @@ export function TerminalPanel({ target, open, onHide }: TerminalPanelProps) {
         className={cn("absolute -top-1 z-10 h-2 w-full cursor-row-resize touch-none outline-none hover:bg-primary/20 focus-visible:bg-primary/30", maximized && "hidden")}
         onKeyDown={resizeKey}
         onPointerDown={(event) => {
-          if (event.button !== 0) return;
+          if (event.button !== 0 || dragRef.current) return;
           event.preventDefault();
           event.currentTarget.focus();
           event.currentTarget.setPointerCapture(event.pointerId);
-          dragRef.current = { y: event.clientY, height: displayedHeight };
+          dragRef.current = { id: event.pointerId, y: event.clientY, height: displayedHeight };
         }}
         onPointerMove={resizePointer}
-        onPointerUp={(event) => {
+        onPointerUp={resizePointer}
+        onLostPointerCapture={(event) => {
+          if (dragRef.current?.id !== event.pointerId) return;
           dragRef.current = null;
-          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+          setPreviewHeight(undefined);
         }}
-        onPointerCancel={() => { dragRef.current = null; }}
-        onLostPointerCapture={() => { dragRef.current = null; }}
       />
       <div className="flex h-9 shrink-0 items-center gap-2 border-b px-2">
         <TerminalSquare className="size-3.5 shrink-0 text-muted-foreground" />

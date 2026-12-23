@@ -47,6 +47,20 @@ test("remote Markdown previews cannot fetch embeds or navigate the desktop", () 
   expect(html).not.toMatch(/<img|<script|href=|src=/);
 });
 
+test("a bold sandbox download opens only through the SSH file panel", () => {
+  const path = "/tmp/tmp.QmkyzfjNtc/gemini-3.8-flash-vertex.json";
+  const text = `**[下载 gemini-3.8-flash-vertex.json](sandbox:${path})**`;
+  const unexpected = () => { throw new Error("File action during render"); };
+  const message = createElement(Markdown, { text, cwd: "/work" });
+  const html = renderToStaticMarkup(createElement(RemoteFilesContext.Provider, {
+    value: { destination: "alpha", cwd: "/work", open: unexpected, add: unexpected, error: unexpected },
+  }, message));
+  expect(html).toContain(`title="alpha: ${path}"`);
+  expect(html).toContain("下载 gemini-3.8-flash-vertex.json");
+  expect(html).not.toContain("href=");
+  expect(renderToStaticMarkup(message)).not.toMatch(/Ctrl \+ click|sandbox:|role="link"/);
+});
+
 test("SSH links resolve against the message directory without local navigation or eager reads", () => {
   const unexpected = () => { throw new Error("File action during render"); };
   const render = (destination: string) => renderToStaticMarkup(createElement(RemoteFilesContext.Provider, {

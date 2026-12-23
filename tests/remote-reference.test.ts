@@ -18,6 +18,20 @@ test("resolves explicit remote links, fragments and percent encoding", () => {
   expect(remoteReference("src/a.ts#section", cwd, true)).toEqual({ path: "/home/me/project/src/a.ts" });
 });
 
+test("sandbox links resolve only absolute paths on the current SSH host", () => {
+  for (const path of ["/tmp/report.json", "/mnt/data/result.xlsx", "/tmp/output.zip"]) {
+    for (const prefix of ["sandbox:", "sandbox://"]) {
+      expect(remoteReference(prefix + path, cwd, true)).toEqual({ path });
+    }
+  }
+  expect(remoteReference("sandbox:/tmp/a%20b.ts#L7C9", cwd, true)).toEqual({ path: "/tmp/a b.ts", line: 7, column: 9 });
+  expect(urls(render("下载：sandbox:/tmp/report.json，`sandbox:///tmp/a%20b.ts`"))).toEqual(["/tmp/report.json", "/tmp/a%20b.ts"]);
+  for (const url of ["sandbox:relative", "sandbox://host/tmp/x", "sandbox:////host/x", "sandbox:/%2Fhost/x", "sandbox:/tmp/%00", "sandbox:/tmp/%5Cx"]) {
+    expect(remoteReference(url, cwd, true)).toBeUndefined();
+    expect(urls(render(url))).toEqual([]);
+  }
+});
+
 test("rejects URLs, schemes, network paths and control characters", () => {
   for (const target of [
     "https://example.test/a/b",

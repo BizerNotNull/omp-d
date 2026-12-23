@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { settingText, type NativeSetting } from "@/lib/omp/native-settings";
 import type { Model } from "@/lib/omp/types";
+import { ResizablePanel } from "./ResizablePanel";
 
 interface ModelPolicyPanelProps {
   entries: Record<string, NativeSetting>;
@@ -266,22 +267,22 @@ export function ModelPolicyPanel({ entries, busy, onSave, currentModel, currentA
     <fieldset disabled={disabled} aria-busy={disabled} className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
       <legend className="sr-only">Model policies</legend>
       <p className={`${helpClass} border-b px-3 py-2`}>Edits apply globally. Project and environment settings can override them. Restart the agent after saving to load the changes.</p>
-      <div className="grid divide-y lg:grid-cols-[minmax(16rem,1fr)_minmax(0,2fr)] lg:divide-x lg:divide-y-0">
-        <div className="min-w-0 divide-y">
+      <div className="divide-y lg:flex lg:divide-x lg:divide-y-0">
+        <ResizablePanel panel="policy" label="Thinking and fallback policies" className="relative min-w-0 shrink-0">
           <section className={sectionClass} aria-labelledby={`${id}-thinking`}>
             <h3 id={`${id}-thinking`} className={sectionTitleClass}>Thinking</h3>
             {choice(CHOICES.thinking)}
           </section>
 
-          <section className={sectionClass} aria-labelledby={`${id}-fallback`}>
+          <section className={`${sectionClass} border-t`} aria-labelledby={`${id}-fallback`}>
             <h3 id={`${id}-fallback`} className={sectionTitleClass}>Retry &amp; fallback</h3>
             {choice(CHOICES.fallback)}
             {choice(CHOICES.trigger)}
             {choice(CHOICES.revert)}
           </section>
-        </div>
+        </ResizablePanel>
 
-        <div className="min-w-0 divide-y">
+        <div className="min-w-0 flex-1 divide-y">
           <section className={sectionClass} aria-labelledby={`${id}-compaction`}>
             <h3 id={`${id}-compaction`} className={sectionTitleClass}>Context compaction</h3>
             {choice(CHOICES.compaction)}

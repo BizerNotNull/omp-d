@@ -8,17 +8,22 @@ import { Label } from "@/components/ui/label";
 import { useAppStore, loadPreferences, type Preferences } from "@/lib/omp/store";
 import { cn } from "@/lib/utils";
 import { NativeSettings } from "./NativeSettings";
+import { SystemPromptSettings } from "./SystemPromptSettings";
+import { ModelProviderSettings } from "./ModelProviderSettings";
+import { ResizablePanel } from "./ResizablePanel";
 import { pickerRowClass } from "./picker-styles";
 import { SettingsSelect, SettingsSelectOption } from "./SettingsSelect";
 import { WindowTitleBar } from "./WindowTitleBar";
 
 const sections = {
   native: "Oh My Pi",
+  providers: "Third-party models",
+  prompt: "Local system prompt",
   desktop: "Desktop & runtime",
 } as const;
 type SettingsSection = keyof typeof sections;
 
-const sectionIds = ["native", "desktop"] as const;
+const sectionIds = ["native", "providers", "prompt", "desktop"] as const;
 const themeLabels = { light: "Light", dark: "Dark" } as const;
 const launchFields = [
   { key: "binary", id: "omp-binary", label: "omp binary", hint: "Resolved from PATH unless an absolute path is given.", placeholder: "omp" },
@@ -40,6 +45,21 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const [draft, setDraft] = useState<Preferences>(loadPreferences);
   const [applyBusy, setApplyBusy] = useState(false);
   const [section, setSection] = useState<SettingsSection>("native");
+  const [fileDirty, setFileDirty] = useState(false);
+  const FileSettings = section === "prompt" ? SystemPromptSettings : ModelProviderSettings;
+  const [pending, setPending] = useState<SettingsSection | "close">();
+
+  function navigate(target: SettingsSection | "close", discard = false) {
+    if (target === section) return;
+    if (fileDirty && !discard) {
+      setPending(target);
+      return;
+    }
+    setPending(undefined);
+    setFileDirty(false);
+    if (target === "close") onClose();
+    else setSection(target);
+  }
   const themeId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -76,21 +96,22 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
       if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && !applyBusy && event.currentTarget.contains(event.target as Node)) {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        if (pending) setPending(undefined);
+        else navigate("close");
       }
     }}>
       <WindowTitleBar />
       <header className="flex h-10 shrink-0 items-center gap-2 border-b bg-card px-2">
-        <Button variant="ghost" size="icon-sm" aria-label="Back from settings" title="Back from settings (Esc)" onClick={onClose} disabled={applyBusy}>
+        <Button variant="ghost" size="icon-sm" aria-label="Back from settings" title="Back from settings (Esc)" onClick={() => navigate("close")} disabled={applyBusy}>
           <ArrowLeft aria-hidden="true" className="size-4" />
         </Button>
         <h1 id="settings-title" ref={headingRef} tabIndex={-1} className="truncate text-xs font-medium outline-none">Settings</h1>
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        <nav aria-label="Settings sections" className="shrink-0 border-b border-sidebar-border bg-sidebar/40 px-3 py-2 md:w-40 md:border-r md:border-b-0 md:p-0 lg:w-44">
+        <ResizablePanel panel="settings" label="Settings sections" className="relative shrink-0 border-b border-sidebar-border bg-sidebar/40 px-3 py-2 md:border-r md:border-b-0 md:p-0">
           <SettingsSelect aria-label="Settings section" value={section} label={sections[section]}
-            disabled={applyBusy} onValueChange={setSection} className="w-full md:hidden">
+            disabled={applyBusy} onValueChange={(id: SettingsSection) => navigate(id)} className="w-full md:hidden">
             {sectionIds.map((id) => <SettingsSelectOption key={id} value={id}>{sections[id]}</SettingsSelectOption>)}
           </SettingsSelect>
           <div className="hidden md:block">
@@ -98,7 +119,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
             <div className="space-y-0.5 px-2 pb-2">
               {sectionIds.map((id) => (
                 <button key={id} type="button" aria-current={section === id ? "true" : undefined}
-                  aria-controls={`settings-${id}`} onClick={() => setSection(id)} disabled={applyBusy}
+                  aria-controls={`settings-${id}`} onClick={() => navigate(id)} disabled={applyBusy}
                   className={cn(pickerRowClass, "min-h-7 disabled:opacity-50",
                     section === id ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground" : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground")}>
                   {sections[id]}
@@ -106,7 +127,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
               ))}
             </div>
           </div>
-        </nav>
+        </ResizablePanel>
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex min-h-11 shrink-0 items-center border-b px-3">
@@ -209,7 +230,17 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
             </div>
           </section>
 
-          <footer className="shrink-0 border-t bg-card">
+          {section === "prompt" || section === "providers" ? <>
+            {pending && <div role="alert" className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
+              <span className="flex-1">Discard unsaved {section === "prompt" ? "prompt" : "model"} changes?</span>
+              <Button size="sm" variant="outline" onClick={() => setPending(undefined)}>Cancel</Button>
+              <Button size="sm" variant="destructive" onClick={() => navigate(pending, true)}>Discard</Button>
+            </div>}
+            <FileSettings busy={applyBusy} setBusy={setApplyBusy} onDirtyChange={(dirty) => {
+              setFileDirty(dirty);
+              setPending(undefined);
+            }} />
+          </> : <footer className="shrink-0 border-t bg-card">
             <div className="flex flex-wrap justify-end gap-2 px-3 py-2">
               {section === "desktop" ? <>
                 <Button variant="ghost" size="sm" className="text-xs" onClick={() => setDraft(loadPreferences())} disabled={applyBusy}>
@@ -226,7 +257,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                 <RotateCcw aria-hidden="true" className={cn("size-3.5", applyBusy && "animate-spin motion-reduce:animate-none")} /> Restart agent
               </Button>}
             </div>
-          </footer>
+          </footer>}
         </div>
       </div>
     </main>

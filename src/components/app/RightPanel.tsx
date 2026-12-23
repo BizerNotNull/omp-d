@@ -6,6 +6,7 @@ import type { ChangedFile, InspectorData, InspectorSelection } from "@/lib/omp/i
 import type { InspectorAgent } from "@/lib/omp/inspector";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { GitFileActions, GitRepositoryActions, type GitActionRequest } from "./GitChangesActions";
+import { ResizablePanel, type CollapseState } from "./ResizablePanel";
 
 export function InspectorStatus({ status }: { status: string }) {
   if (status === "running" || status === "in_progress") return <LoaderCircle aria-label="Running" className="size-3.5 shrink-0 animate-spin text-amber-600 dark:text-amber-400 motion-reduce:animate-none" />;
@@ -26,7 +27,8 @@ export function FileChangeRow({ file, className, ...props }: { file: ChangedFile
   </button>;
 }
 
-export function RightPanel({ data, planUsage, onInspect, onClose, gitDisabled, agentCommitDisabled, gitPending, onGitAction }: {
+export function RightPanel({ data, collapse, planUsage, onInspect, onClose, gitDisabled, agentCommitDisabled, gitPending, onGitAction }: {
+  collapse: CollapseState;
   data: InspectorData;
   planUsage: ReactNode;
   onInspect: (selection: InspectorSelection) => void;
@@ -45,7 +47,7 @@ export function RightPanel({ data, planUsage, onInspect, onClose, gitDisabled, a
   const usage = session?.contextUsage;
   const label = state === "error" ? "Needs attention" : state === "waiting" ? "Waiting" : state === "running" ? "Running" : "Completed";
   return (
-    <aside aria-label="Inspector" className="inspector flex w-[272px] min-w-0 shrink-0 flex-col border-l bg-sidebar/40 max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 max-lg:w-[min(272px,100vw)] max-lg:bg-sidebar">
+    <ResizablePanel panel="inspector" collapse={collapse} label="Inspector" className="inspector flex min-w-0 shrink-0 flex-col border-l bg-sidebar/40 lg:relative max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 max-lg:bg-sidebar">
       <header className="flex h-11 shrink-0 items-center justify-between border-b px-4">
         <h2 className="text-xs font-medium">Inspector</h2>
         {hasExecution && <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground"><InspectorStatus status={state} />{label}</span>}
@@ -115,7 +117,7 @@ export function RightPanel({ data, planUsage, onInspect, onClose, gitDisabled, a
           </dl>
         </PopoverContent>
       </Popover>}
-    </aside>
+    </ResizablePanel>
   );
 }
 

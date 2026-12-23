@@ -10,7 +10,7 @@ export function WindowTitleBar({ actions, onOpenSettings }: {
   onOpenSettings?: () => void;
 }) {
   return (
-    <header aria-label="Window title bar" className="relative flex h-10 shrink-0 select-none justify-between border-b bg-sidebar">
+    <header aria-label="Window title bar" className="relative flex h-[30px] shrink-0 select-none justify-between border-b bg-sidebar">
       {/* Tauri only treats the event target itself as draggable. Keep the interactive controls above this surface. */}
       <div data-tauri-drag-region aria-hidden="true" className="absolute inset-0" />
       <div className="pointer-events-none relative flex min-w-0 items-center gap-2.5 pl-2.5 pr-1 sm:pl-3 sm:pr-2">

@@ -59,7 +59,7 @@ if [ -d "$p" ]; then
 fi
 
 if [ ! -f "$p" ] || [ ! -r "$p" ]; then
-  echo "Cannot read the remote file." >&2
+  echo "File not found or not readable on this SSH host. Temporary files may have expired or exist only in a separate sandbox." >&2
   exit 1
 fi
 

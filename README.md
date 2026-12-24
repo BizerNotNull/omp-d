@@ -12,6 +12,7 @@ This app is designed to remain independent of the OMP process.It’s just that t
 - I have a multi-session implementation that I personally think is quite good, but it’s not very well-suited for development that spans multiple project directories.
 - Added special support for bar charts and Mermaid diagrams returned by the agent.
 - `/models`, `/btw`, `/settings`, `/usage`, and `/wt` have desktop integrations.
+- With `steeringTarget: aside`, Enter during a run asks a side question. Requests flagged for action go to the agent in your original words. Alt+S folds the latest answer; `/btw` opens history. Alt+Enter queues a follow-up. Images, commands and `steeringTarget: steer` bypass the side conversation.
 - Use `/plan` or `/plan <prompt>` to enter planning mode. The agent can inspect the workspace and propose a plan. Edit the proposal and explicitly approve it to execute, or reopen it with `/plan-review`. With a draft present, exiting planning mode asks for confirmation.
 - `/plan` uses the Oh My Pi `modelRoles.plan` assignment when configured. The review offers available execution roles in `cycleOrder` and can start a fresh session, compact the current session, or keep its context. Enable `plan.autosave` to save the approved Markdown under `.omp/plans/` or the directory set by `plan.autosaveDir`.
 - Use `/new` for a separate session, `/resume [session ID or search]` to find an existing session, and `/restart` to restart the current agent.
@@ -96,8 +97,12 @@ the TUI, not the desktop renderer. Launcher `--config` overlays cannot be edited
 or included in queries through the native config CLI; the page warns when used.
 
 **Third-party models** edits the local agent's `models.yml` (or an existing
-`models.yaml`). Add a provider, choose its API and authentication, then enter
-model IDs and optional token limits. Prefer an environment variable name:
+`models.yaml`). Search by provider, model ID or display name. **Bulk add**
+accepts model IDs separated by commas or whitespace and skips duplicates.
+Select several models under one provider to edit token limits, reasoning and
+input together. Select one for pricing, thinking, headers and compatibility.
+Use **Add override** for an existing model ID or wildcard such as `gpt-*`.
+Prefer an environment variable name:
 literal keys are stored in plain text. Existing keys stay hidden. Saving
 preserves advanced fields but reformats YAML and removes comments. Restart
 the local agent to apply changes.

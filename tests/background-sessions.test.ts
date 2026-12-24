@@ -133,7 +133,7 @@ mock.module("@tauri-apps/api/core", () => ({
 }));
 
 // Load after installing the transport mocks; a static import runs too early.
-const { useAppStore } = await import("../src/lib/omp/store");
+const { useAppStore, routesToAside } = await import("../src/lib/omp/store");
 const { OmpClient } = await import("../src/lib/omp/client");
 
 test("switching retains background execution, drafts, dialogs and command ownership", async () => {
@@ -492,6 +492,71 @@ test("simultaneous SSH starts replay early events only for the returned generati
     second.release.resolve();
     heldStarts.clear();
     await Promise.all([alpha.dispose(), beta.dispose()]);
+  }
+});
+
+test("mid-run asides share a topic, isolate steering and return unfinished questions on stop", async () => {
+  const get = useAppStore.getState;
+  const original = get().activeRuntimeId;
+  expect(routesToAside({ ...get(), busy: true, steeringTarget: "aside", draftText: "Check status", draftImages: [] })).toBe(true);
+  expect(routesToAside({ ...get(), busy: true, steeringTarget: "aside", draftText: "!echo local", draftImages: [] })).toBe(false);
+  expect(routesToAside({ ...get(), busy: true, steeringTarget: "steer", draftText: "Check status", draftImages: [] })).toBe(false);
+  await get().openRemote({ destination: "aside-test" }, "/work");
+  const runtime = get();
+  const owner = runtime.startInfo!.generation;
+  const send = (value: Record<string, unknown>) => frame(owner, value);
+  const ask = async (text: string) => {
+    get().setDraftText(text);
+    await get().prompt();
+  };
+  try {
+    send({ type: "extension_ui_request", method: "setStatus", statusKey: "ompd:steering-target", statusText: "aside" });
+    send({ type: "agent_start" });
+    await ask("进度？");
+    expect(commands.at(-1)?.command).toMatchObject({ type: "btw", question: "进度？", inject: true });
+    const record = { id: "side", question: "进度？", answer: "", status: "running" };
+    send({ type: "btw_record", record });
+    send({ type: "btw_delta", recordId: "side", delta: "正在检查" });
+    expect(get().btwRecords[0].answer).toBe("正在检查");
+    get().toggleAside();
+    expect(get().aside?.folded).toBe(true);
+    await ask("也跑测试");
+    expect(get().aside?.queued).toBe(1);
+    const complete = { ...record, answer: "正在检查", status: "complete" };
+    send({ type: "btw_record", record: complete });
+    expect(commands.at(-1)?.command).toMatchObject({ type: "btw", recordId: "side", question: "也跑测试" });
+    const next = { question: "也跑测试", status: "running", answer: "" };
+    send({ type: "btw_record", record: { ...complete, followUps: [next] } });
+    expect(get().aside).toMatchObject({ turn: 1, folded: false });
+    get().selectRuntime(original);
+    await get().newSession();
+    const result = { type: "btw_record", inject: "rewritten", record: { ...complete, followUps: [{ ...next, status: "complete" }] } };
+    send(result);
+    send(result);
+    expect(commands.filter((entry) => entry.generation === owner && entry.command.type === "steer")
+      .map((entry) => entry.command.message)).toEqual(["也跑测试"]);
+    expect(get().aside).toBeUndefined();
+    get().selectRuntime(runtime.activeRuntimeId);
+    if (get().aside?.delivery === "sending") {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const unsubscribe = useAppStore.subscribe((state) => {
+        if (state.aside?.delivery !== "sending") resolve();
+      });
+      await promise;
+      unsubscribe();
+    }
+    expect(get().aside?.delivery).toBe("sent");
+    send({ type: "agent_end", isTerminal: false });
+    await ask("还要多久？");
+    send({ type: "btw_record", record: { ...complete, followUps: [{ ...next, question: "还要多久？" }] } });
+    get().setDraftText("保留草稿");
+    send({ type: "agent_end" });
+    expect(get().draftText).toBe("还要多久？\n\n保留草稿");
+    expect(get().aside?.delivery).toBe("returned");
+    expect(commands.at(-1)?.command).toMatchObject({ type: "btw_cancel", recordId: "side" });
+  } finally {
+    await runtime.disconnect();
+    get().selectRuntime(original);
   }
 });
 

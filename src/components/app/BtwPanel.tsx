@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { LoaderCircle, Square, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, LoaderCircle, MessageSquareText, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAppStore } from "@/lib/omp/store";
@@ -7,7 +7,67 @@ import type { BtwRecord } from "@/lib/omp/types";
 import { ContentImage } from "./ContentImage";
 import { Markdown } from "./Markdown";
 
-export function BtwPanel() {
+function AsideCard({ active }: { active: boolean }) {
+  const aside = useAppStore((state) => state.aside);
+  const record = useAppStore((state) => state.aside?.recordId
+    ? state.btwRecords.find((entry) => entry.id === state.aside?.recordId) : undefined);
+  const cwd = useAppStore((state) => state.cwd);
+  const toggle = useAppStore((state) => state.toggleAside);
+  const dismiss = useAppStore((state) => state.dismissAside);
+  const cancel = useAppStore((state) => state.cancelBtw);
+  useEffect(() => {
+    if (!active) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.repeat || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+        || event.code !== "KeyS" || (event.target instanceof Element && event.target.closest(".xterm, [role=dialog]"))) return;
+      event.preventDefault();
+      toggle();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, toggle]);
+  if (!aside) return null;
+  const turn = aside.turn ? record?.followUps?.[aside.turn - 1] : record;
+  const running = !aside.delivery && (!turn || turn.status === "running");
+  const Fold = aside.folded ? ChevronRight : ChevronDown;
+  const status = aside.delivery === "sent" ? "Sent to the agent as you wrote it"
+    : aside.delivery === "sending" ? "Sending to the agent…"
+    : aside.delivery === "returned" ? "Returned to draft"
+    : turn?.status === "cancelled" ? "Stopped" : undefined;
+  const answer = turn?.answer.replace(/<inject>[\s\S]*?(?:<\/inject>|$)/g, "").trim();
+  return (
+    <section aria-label="Aside" className="mb-2 min-w-0 border-l-2 border-sky-500 pl-2 text-xs">
+      <div className="flex items-center gap-1">
+        <button type="button" aria-expanded={!aside.folded} aria-keyshortcuts="Alt+S" onClick={toggle}
+          title={aside.folded ? "Expand aside (Alt+S)" : "Collapse aside (Alt+S)"}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-sm py-1 text-left hover:bg-muted">
+          <span className="flex shrink-0 items-center gap-1 font-medium text-sky-600 dark:text-sky-400">
+            <MessageSquareText className="size-3.5" />aside
+          </span>
+          <span className="min-w-0 flex-1 truncate">{aside.folded && aside.question}</span>
+          {running && <LoaderCircle className="size-3.5 shrink-0 animate-spin" />}
+          {aside.queued > 0 && <span className="shrink-0">{aside.queued} queued</span>}
+          {status && <span role="status" className="max-w-[45%] truncate text-muted-foreground" title={status}>{status}</span>}
+          <kbd className="hidden shrink-0 text-muted-foreground sm:inline">Alt+S</kbd>
+          <Fold className="size-3.5 shrink-0" />
+        </button>
+        <Button size="icon-xs" variant="ghost" disabled={running ? !turn : aside.delivery === "sending"}
+          aria-label={running ? "Stop aside" : "Dismiss aside"} onClick={() => running ? void cancel() : dismiss()}>
+          {running ? <Square /> : <X />}
+        </Button>
+      </div>
+      {!aside.folded && (
+        <div className="max-h-[30vh] overflow-y-auto wrap-anywhere">
+          <p className="whitespace-pre-wrap text-muted-foreground">{aside.question}</p>
+          {answer && <Markdown className="btw-markdown" text={answer} streaming={running} cwd={cwd} />}
+          {turn?.error && <p role="alert" className="text-destructive">{turn.error}</p>}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function BtwPanel({ active }: { active: boolean }) {
   const view = useAppStore((state) => state.btwView);
   const records = useAppStore((state) => state.btwRecords);
   const runningId = useAppStore((state) => state.btwRunningId);
@@ -18,7 +78,8 @@ export function BtwPanel() {
   const cancel = useAppStore((state) => state.cancelBtw);
   const branching = useAppStore((state) => state.branching);
   const runtimeId = useAppStore((state) => state.activeRuntimeId);
-  if (!view) return null;
+  const hasAside = useAppStore((state) => Boolean(state.aside));
+  if (!view) return hasAside ? <AsideCard active={active} /> : null;
 
   const record = records[0];
   const history = view === "history";

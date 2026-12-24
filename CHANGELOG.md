@@ -3,5 +3,5 @@
 ## Unreleased
 
 ### Added
-- Added local third-party model provider and model management, local system-prompt editing, configurable remote model roles and fallbacks, and resizable/collapsible application panels
-- Added sandbox: remote file links and clearer remote-file availability errors
+- Added aside conversations while the agent runs, folded answers, queued follow-ups, and actionable request forwarding
+- Added searchable provider and model settings with bulk entry, multi-model editing, duplication, overrides, pricing, and compatibility options

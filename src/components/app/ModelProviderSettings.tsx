@@ -1,70 +1,43 @@
 import { useEffect, useState } from "react";
-import { Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { invoke } from "@/lib/diagnostics";
 import { invalidateCatalog } from "@/lib/omp/model-catalog";
+import { duplicateModel, newModel, newProvider, serializeProviders, type ModelDraft, type ModelFile, type ModelGroup, type ProviderDraft } from "@/lib/omp/model-providers";
 import { useAppStore } from "@/lib/omp/store";
-import { SettingsSelect, SettingsSelectOption } from "./SettingsSelect";
+import { cn } from "@/lib/utils";
+import { ProviderNavigator, type Selection } from "./ProviderNavigator";
+import { BulkAdd, ModelFields, ProviderFields } from "./ProviderFields";
 
-interface Model {
-  original: number | null;
-  id: string;
-  name: string | null;
-  contextWindow: number | null;
-  maxTokens: number | null;
-  reasoning: boolean | null;
-  input: string[] | null;
-}
-interface Provider {
-  original: string | null;
-  id: string;
-  baseUrl: string | null;
-  api: string | null;
-  auth: string | null;
-  hasKey: boolean;
-  apiKey?: string;
-  models: Model[];
-}
-interface ModelFile {
-  path: string;
-  revision: string;
-  providers: Provider[];
-}
 interface Props {
   busy: boolean;
   setBusy: (busy: boolean) => void;
   onDirtyChange: (dirty: boolean) => void;
 }
 
-const emptyModel: Model = { original: null, id: "", name: null, contextWindow: null, maxTokens: null, reasoning: null, input: null };
-const apis = { default: "Inherit", "openai-completions": "OpenAI Chat Completions", "openai-responses": "OpenAI Responses", "anthropic-messages": "Anthropic Messages", "google-generative-ai": "Google Gemini" };
-const grid = "grid min-w-0 gap-3 @min-[30rem]:grid-cols-2";
-const inputClass = "h-8 min-w-0 bg-background font-mono text-xs md:text-xs";
-
-function Choice({ label, value, options, change, busy }: {
-  label: string; value: string; options: Record<string, string>; change: (value: string) => void; busy: boolean;
-}) {
-  return <div className="min-w-0 space-y-1">
-    <span>{label}</span>
-    <SettingsSelect aria-label={label} className="w-full" disabled={busy} value={value} label={options[value] ?? value} onValueChange={change}>
-      {Object.entries(options).map(([key, text]) => <SettingsSelectOption key={key} value={key}>{text}</SettingsSelectOption>)}
-      {!Object.hasOwn(options, value) && <SettingsSelectOption value={value}>{value}</SettingsSelectOption>}
-    </SettingsSelect>
-  </div>;
+function providerSelection(provider: number): Selection {
+  return { provider, group: "models", rows: [] };
 }
 
 export function ModelProviderSettings({ busy, setBusy, onDirtyChange }: Props) {
   const [file, setFile] = useState<ModelFile>();
-  const [providers, setProviders] = useState<Provider[]>([]);
-  const [index, setIndex] = useState(0);
+  const [providers, setProviders] = useState<ProviderDraft[]>([]);
+  const [selection, setSelection] = useState(() => providerSelection(0));
+  const [showEditor, setShowEditor] = useState(false);
+  const [query, setQuery] = useState("");
+  const [action, setAction] = useState<"bulk" | "remove">();
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [reload, setReload] = useState(0);
   const restart = useAppStore((s) => s.restart);
   const local = useAppStore((s) => Boolean(s.cwd && !s.remote));
+  const { provider: index, group, rows } = selection;
   const current = providers[index];
+  const selected = rows.map((i) => current[group][i]);
   const dirty = file && providers !== file.providers;
+  const override = group === "overrides";
+  const kind = override ? "override" : "model";
+  const title = !selected.length ? current?.id || "New provider" : selected.length > 1 ? `${selected.length} ${kind}s selected` : selected[0].id || `New ${kind}`;
 
   useEffect(() => {
     let active = true;
@@ -76,29 +49,58 @@ export function ModelProviderSettings({ busy, setBusy, onDirtyChange }: Props) {
     return () => { active = false; };
   }, [reload]);
 
-  function edit(next: Provider[]) {
+  function select(target: Selection, open = true) {
+    setSelection(target);
+    setShowEditor(open);
+    setAction(undefined);
+  }
+
+  function edit(next: ProviderDraft[]) {
     setProviders(next);
     setSaved(false);
     setError("");
+    setAction(undefined);
     onDirtyChange(true);
   }
-  function update(patch: Partial<Provider>) {
-    edit(providers.map((p, i) => i === index ? { ...p, ...patch } : p));
+
+  function update(patch: Partial<ProviderDraft>, position = index) {
+    const next = providers.slice();
+    next[position] = { ...next[position], ...patch };
+    edit(next);
   }
-  function updateModel(position: number, patch: Partial<Model>) {
-    update({ models: current.models.map((m, i) => i === position ? { ...m, ...patch } : m) });
+
+  function updateSelected(patch: Partial<ModelDraft>) {
+    const models = current[group].slice();
+    for (const i of rows) models[i] = { ...models[i], ...patch };
+    update({ [group]: models });
+  }
+
+  function append(provider: number, target: ModelGroup, items: ModelDraft[]) {
+    const list = providers[provider][target];
+    update({ [target]: [...list, ...items] }, provider);
+    setQuery("");
+    select({ provider, group: target, rows: items.map((_, i) => list.length + i) });
+  }
+
+  function remove() {
+    if (rows.length) {
+      const removed = new Set(rows);
+      update({ [group]: current[group].filter((_, i) => !removed.has(i)) });
+      select(providerSelection(index));
+    } else {
+      edit(providers.filter((_, i) => i !== index));
+      select(providerSelection(Math.max(0, index - 1)), false);
+    }
   }
 
   async function save() {
-    if (!file || !dirty || busy) return;
+    if (!file || !dirty || busy || action) return;
     setBusy(true);
     setError("");
     onDirtyChange(true);
     try {
       const result = await invoke<ModelFile>("write_model_providers", {
-        expected: file.revision,
-        providers: providers.map((p) => ({ ...p, baseUrl: p.baseUrl?.trim() || null,
-          apiKey: p.apiKey || undefined, models: p.models.map((m) => ({ ...m, name: m.name?.trim() || null })) })),
+        expected: file.revision, providers: serializeProviders(providers),
       });
       invalidateCatalog();
       setFile(result);
@@ -112,65 +114,56 @@ export function ModelProviderSettings({ busy, setBusy, onDirtyChange }: Props) {
     }
   }
 
-  return <section id="settings-providers" aria-labelledby="settings-section-title" className="flex min-h-0 flex-1 flex-col text-xs">
-    <div className="@container min-h-0 flex-1 overflow-auto p-3">
-      <fieldset disabled={busy} className="mx-auto min-w-0 max-w-3xl space-y-4">
-        <code className="text-muted-foreground [overflow-wrap:anywhere]">{file?.path ?? "models.yml"}</code>
-        {!file && !error && <p>Loading…</p>}
-        {file && <div className="flex flex-wrap items-center gap-2 border-b pb-3">
-          {current ? <SettingsSelect aria-label="Provider" className="w-auto min-w-32 flex-1" disabled={busy} value={String(index)} label={current.id || "New provider"} onValueChange={(value) => setIndex(Number(value))}>
-            {providers.map((p, i) => <SettingsSelectOption key={i} value={String(i)}>{p.id || "New provider"}</SettingsSelectOption>)}
-          </SettingsSelect> : <span className="flex-1 text-muted-foreground">No local providers</span>}
-          <Button size="sm" variant={current ? "outline" : "default"} onClick={() => {
-            setIndex(providers.length);
-            edit([...providers, { original: null, id: "", baseUrl: null, api: "openai-completions", auth: null, hasKey: false, models: [emptyModel] }]);
-          }}>Add provider</Button>
-          {current && <Button variant="ghost" size="icon-sm" aria-label="Remove provider" title="Remove provider" onClick={() => {
-            setIndex(Math.max(0, index - 1));
-            edit(providers.filter((_, i) => i !== index));
-          }}><Trash2 className="size-3.5 text-destructive" /></Button>}
-        </div>}
-        {current && <>
-          <div className={grid}>
-            <label className="space-y-1">Provider ID<Input className={inputClass} autoComplete="off" placeholder="my-gateway" value={current.id} onChange={(e) => update({ id: e.target.value })} /></label>
-            <Choice label="API" busy={busy} value={current.api ?? "default"} options={apis} change={(api) => update({ api: api === "default" ? null : api })} />
-            <label className="space-y-1 @min-[30rem]:col-span-2">Base URL<Input className={inputClass} placeholder="https://api.example.com/v1" autoComplete="off" spellCheck={false} value={current.baseUrl ?? ""} onChange={(e) => update({ baseUrl: e.target.value })} /></label>
-            <Choice label="Authentication" busy={busy} value={current.auth ?? "apiKey"} options={{ apiKey: "API key", none: "None", oauth: "OAuth" }} change={(auth) => update({ auth, apiKey: undefined })} />
-            {(!current.auth || current.auth === "apiKey") && <label className="space-y-1">API key or environment variable<Input className={inputClass} type="password" autoComplete="new-password" placeholder={current.hasKey ? "Saved · leave blank to keep" : "MY_API_KEY"} value={current.apiKey ?? ""} onChange={(e) => update({ apiKey: e.target.value })} /></label>}
+  return <section id="settings-providers" aria-labelledby="settings-section-title" className="@container flex min-h-0 flex-1 flex-col text-xs">
+    {!file && !error && <p className="p-3">Loading…</p>}
+    <fieldset disabled={busy} className="flex min-h-0 min-w-0 flex-1">
+      {file && <ProviderNavigator providers={providers} selection={selection} showEditor={showEditor} query={query} setQuery={setQuery} select={select}
+        addProvider={() => {
+          edit([...providers, newProvider()]);
+          setQuery("");
+          select(providerSelection(providers.length));
+        }} addModel={(provider, target) => append(provider, target, [newModel()])} />}
+      {current && <div className={cn("min-h-0 min-w-0 flex-1 flex-col @min-[44rem]:flex", showEditor ? "flex" : "hidden")}>
+        <header className="flex min-w-0 shrink-0 items-center gap-1 border-b bg-card px-3 py-2">
+          <Button size="icon-sm" variant="ghost" className="@min-[44rem]:hidden" aria-label="Back to providers" onClick={() => { setShowEditor(false); setAction(undefined); }}><ArrowLeft /></Button>
+          <div className="min-w-0 flex-1">
+            {!!rows.length && <button className="block max-w-full truncate text-[11px] text-muted-foreground hover:underline" onClick={() => select(providerSelection(index))}>{current.id || "New provider"}</button>}
+            <h3 className="truncate font-medium" title={title}>{title}</h3>
           </div>
-          <div className="flex items-center justify-between border-t pt-3">
-            <h3 className="font-medium">Models ({current.models.length})</h3>
-            <Button size="sm" variant="outline" onClick={() => update({ models: [...current.models, emptyModel] })}>Add model</Button>
+          {rows.length === 1 && <Button variant="ghost" size="icon-sm" title={`Duplicate ${kind}`} aria-label={`Duplicate ${kind}`} onClick={() => append(index, group, [duplicateModel(selected[0], current[group])])}><Copy /></Button>}
+          <Button variant="ghost" size="icon-sm" aria-label="Remove selection" title="Remove selection" onClick={() => setAction("remove")}><Trash2 className="text-destructive" /></Button>
+        </header>
+        <div key={`${index}:${group}:${rows.length === 1 ? rows[0] : rows.length ? "bulk" : "provider"}:${action ?? "edit"}`} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <div className="@container/fields mx-auto min-w-0 max-w-4xl space-y-4 p-3">
+            {action === "remove" ? <div role="alert" className="flex flex-wrap items-center gap-2">
+              <span className="min-w-36 flex-1 [overflow-wrap:anywhere]">{rows.length ? `Remove ${title}?` : `Remove ${title}, including ${current.models.length} models and ${current.overrides.length} overrides?`}</span>
+              <Button size="sm" variant="outline" onClick={() => setAction(undefined)}>Cancel</Button>
+              <Button size="sm" variant="destructive" onClick={remove}>Remove</Button>
+            </div> : action === "bulk" ? <BulkAdd models={current.models} cancel={() => setAction(undefined)} add={(ids) => append(index, "models", ids.map(newModel))} /> : <>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button size="sm" variant="outline" onClick={() => append(index, "models", [newModel()])}>Add model</Button>
+                <Button size="sm" variant="outline" onClick={() => setAction("bulk")}>Bulk add</Button>
+                <Button size="sm" variant="ghost" onClick={() => append(index, "overrides", [newModel()])}>Add override</Button>
+              </div>
+              {rows.length ? <ModelFields models={selected} update={updateSelected} busy={busy} override={override} /> : <ProviderFields provider={current} update={update} busy={busy} />}
+            </>}
           </div>
-          {current.models.map((model, i) => <div key={i} className="space-y-3 rounded-lg border bg-card p-3">
-            <div className="flex items-center justify-between">
-              <h4 className="truncate font-medium">{model.name || model.id || `Model ${i + 1}`}</h4>
-              <Button size="icon-sm" variant="ghost" aria-label={`Remove model ${i + 1}`} title="Remove model" onClick={() => update({ models: current.models.filter((_, j) => i !== j) })}><Trash2 className="size-3.5 text-destructive" /></Button>
-            </div>
-            <div className={grid}>
-              <label className="space-y-1">Model ID<Input className={inputClass} autoComplete="off" value={model.id} placeholder="model-id" onChange={(e) => updateModel(i, { id: e.target.value })} /></label>
-              <label className="space-y-1">Display name<Input className={inputClass} value={model.name ?? ""} placeholder="Optional" onChange={(e) => updateModel(i, { name: e.target.value })} /></label>
-              {(["contextWindow", "maxTokens"] as const).map((key) => <label key={key} className="space-y-1">{key === "contextWindow" ? "Context window" : "Max output tokens"}<Input className={inputClass} inputMode="numeric" placeholder="Default" value={model[key] ?? ""} onChange={(e) => {
-                const value = e.target.value;
-                if (/^\d*$/.test(value) && Number.isSafeInteger(Number(value))) updateModel(i, { [key]: value ? Number(value) : null });
-              }} /></label>)}
-              <Choice label="Reasoning" busy={busy} value={String(model.reasoning ?? "default")} options={{ default: "Default", true: "Enabled", false: "Disabled" }} change={(v) => updateModel(i, { reasoning: v === "default" ? null : v === "true" })} />
-              <Choice label="Input" busy={busy} value={model.input?.join(",") ?? "default"} options={{ default: "Default", text: "Text", "text,image": "Text and images" }} change={(v) => updateModel(i, { input: v === "default" ? null : v.split(",") })} />
-            </div>
-          </div>)}
-        </>}
-      </fieldset>
-    </div>
+        </div>
+      </div>}
+    </fieldset>
     <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t bg-card px-3 py-2">
-      {error ? <p role="alert" className="min-w-40 flex-1 text-destructive">{error}</p> : <p role="status" className="min-w-40 flex-1 text-muted-foreground">{saved ? "Saved. Restart the local agent to apply changes." : dirty ? "Saving rewrites YAML without comments. Literal keys are stored in plain text." : "Local agent · all projects"}</p>}
+      {error ? <p role="alert" className="min-w-36 flex-1 text-destructive [overflow-wrap:anywhere]">{error}</p> : <p role="status" className="min-w-36 flex-1 truncate text-muted-foreground" title={file?.path}>
+        {saved ? "Saved. Restart the local agent to apply changes." : dirty ? <span className="whitespace-normal">Saving removes YAML comments. Literal keys are stored in plain text.</span> : file?.path ?? "models.yml"}
+      </p>}
       {saved && local && <Button variant="outline" size="sm" disabled={busy} onClick={async () => {
         setBusy(true);
         try { await restart(); setSaved(false); } finally { setBusy(false); }
       }}>Restart agent</Button>}
       <Button variant="ghost" size="sm" disabled={busy || (!file && !error)} onClick={() => {
-        setFile(undefined); setProviders([]); setIndex(0); setSaved(false); setError(""); onDirtyChange(false); setReload(reload + 1);
+        setFile(undefined); setProviders([]); setQuery(""); select(providerSelection(0), false);
+        setSaved(false); setError(""); onDirtyChange(false); setReload(reload + 1);
       }}>{dirty ? "Discard & reload" : "Reload"}</Button>
-      <Button size="sm" disabled={busy || !dirty} onClick={() => void save()}>Save</Button>
+      <Button size="sm" disabled={busy || !dirty || !!action} onClick={() => void save()}>Save</Button>
     </footer>
   </section>;
 }

@@ -21,7 +21,7 @@ import { parseLocalExecution } from "@/lib/omp/local-execution";
 import { PromptText } from "./PromptText";
 import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
 import { cn } from "@/lib/utils";
-import { useAppStore } from "@/lib/omp/store";
+import { routesToAside, useAppStore } from "@/lib/omp/store";
 import type { AvailableCommand, ImageContent } from "@/lib/omp/types";
 import { ComposerGitStatus, ComposerStatus } from "./ComposerStatus";
 import { AgentRequestCard } from "./AgentRequestCard";
@@ -90,6 +90,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
   const lastEditorToken = useRef(0);
 
   const busy = useAppStore((state) => state.busy);
+  const useAside = useAppStore(routesToAside);
   const applyingPlan = useAppStore((state) => Boolean(state.statusMarks["ompd:plan-applying"]));
   const branching = useAppStore((state) => state.branching);
   const status = useAppStore((state) => state.status);
@@ -370,7 +371,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
         )}
 
         <AgentRequestCard />
-        <BtwPanel />
+        <BtwPanel active={active} />
 
         <div className="relative">
           {suggestions.length > 0 && (
@@ -415,7 +416,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
               onChange={setDraft}
               onKeyDown={onKeyDown}
               onPaste={onPaste}
-              placeholder={busy ? "Steer the agent — Enter sends now, Alt+Enter queues a follow-up" : "Ask Oh My Pi anything, or type / for commands"}
+              placeholder={useAside ? "Ask an aside — Alt+Enter queues a follow-up" : busy ? "Steer the agent — Enter sends now, Alt+Enter queues a follow-up" : "Ask Oh My Pi anything, or type / for commands"}
               className="max-h-52 min-h-11 px-3.5 pt-3 pb-1 text-[13.5px]"
             />
             <div className="flex flex-wrap items-center gap-1.5 px-2 pb-2 @max-[10rem]:px-0.5">
@@ -448,7 +449,7 @@ export function Composer({ onOpenModels, onOpenSettings, onOpenUsage, onResume, 
                     onClick={() => submit()}
                     pending={submitting || Boolean(localExecution) || status === "starting"}
                   >
-                    {execution ? "Run" : btwCommand ? draft.trim() === "/btw" ? "History" : "Ask" : busy ? "Steer" : "Send"}
+                    {execution ? "Run" : btwCommand ? draft.trim() === "/btw" ? "History" : "Ask" : useAside ? "Aside" : busy ? "Steer" : "Send"}
                   </SendButton>
                 </div>
               </div>

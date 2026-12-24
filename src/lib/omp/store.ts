@@ -149,6 +149,8 @@ export interface OpenSession {
   status: ConnectionStatus;
 }
 
+type AsideRun = { topic?: string; pending: string[]; active?: string };
+
 interface AppState {
   initialized: boolean;
   activeRuntimeId: number;
@@ -236,6 +238,19 @@ interface AppState {
   compact: () => Promise<void>;
   removeQueued: (message: string, queue: "steering" | "followUp") => Promise<void>;
 
+  steeringTarget: "steer" | "aside";
+  asideRun?: AsideRun;
+  aside?: {
+    id: number;
+    question: string;
+    folded: boolean;
+    delivery?: "sending" | "sent" | "returned";
+    recordId?: string;
+    turn: number;
+    queued: number;
+  };
+  toggleAside: () => void;
+  dismissAside: () => void;
   btwView?: "topic" | "history";
   btwRecords: BtwRecord[];
   btwRunningId?: string;
@@ -264,6 +279,15 @@ interface AppState {
 
   applyFrame: (frame: RpcFrame) => void;
   handleEvent: (event: OmpClientEvent) => void;
+}
+
+export function routesToAside(state: AppState): boolean {
+  if (!state.busy || state.steeringTarget !== "aside" || state.draftImages.length) return false;
+  const text = state.draftText.trim();
+  if (text.startsWith("/") || (text === "." && (state.session?.continueShortcuts?.includes(".") ?? true))
+    || parseLocalExecution(text)) return false;
+  return !(state.btwStarting || state.btwRunningId) || Boolean(state.aside && !state.aside.delivery
+    && (!state.aside.recordId || state.aside.recordId === state.btwRunningId));
 }
 
 function hasAgentCommit(state: AppState): boolean {
@@ -360,6 +384,8 @@ let subagentEventRevision = 0;
 const subagentMessageRequests = new Map<string, number>();
 let pythonInterpreter: string | undefined;
 let btwRevision = 0;
+// RPC has one /btw slot. A working run owns a single topic and its pending questions.
+let asideSeq = 0;
 let commitAdmission: RpcCommand | undefined;
 // Apply each global selection once per runtime, without undoing later role or
 // slash-command overrides on every refresh.
@@ -412,9 +438,75 @@ function syncModelDefaults(): Promise<boolean> | undefined {
 function resetBtw() {
   ++btwRevision;
   return {
+    asideRun: undefined,
+    aside: undefined,
     btwView: undefined, btwRecords: [], btwRunningId: undefined,
     btwStarting: false, btwLoading: false, btwHistoryError: undefined,
   };
+}
+
+function returnAside(set: SetState, questions: string[]) {
+  if (!questions.length) return;
+  set((state) => ({
+    draftText: [...questions, state.draftText].filter(Boolean).join("\n\n"),
+    aside: state.aside && { ...state.aside, delivery: "returned", folded: false, queued: 0 },
+  }));
+}
+
+async function startAside(run: AsideRun, set: SetState, get: () => AppState) {
+  if (get().asideRun !== run || run.active || !run.pending.length || get().btwStarting || get().btwRunningId) return;
+  const question = run.pending.shift()!;
+  run.active = question;
+  set({ btwStarting: true, aside: { id: ++asideSeq, question, folded: false, turn: 0, queued: run.pending.length }, btwView: undefined });
+  try {
+    await omp.send({ type: "btw", question, inject: true, ...(run.topic && { recordId: run.topic }) });
+  } catch (error) {
+    if (get().asideRun === run && run.active === question) {
+      pushToast(set, "warning", describeError(error));
+      void finishAside(run, true, set, get);
+    }
+  } finally {
+    if (get().asideRun === run) {
+      set({ btwStarting: false });
+      void startAside(run, set, get);
+    }
+  }
+}
+
+async function finishAside(run: AsideRun, forward: boolean, set: SetState, get: () => AppState) {
+  const question = run.active!;
+  run.active = undefined;
+  if (forward) {
+    // The RPC side model proposes an instruction. Only forward the user's own text.
+    const card = get().aside!;
+    set({ aside: { ...card, delivery: "sending" } });
+    try {
+      await omp.send({ type: "steer", message: question });
+      const aside = get().aside;
+      if (aside?.id === card.id && aside.delivery === "sending") {
+        set({ aside: { ...aside, delivery: "sent" } });
+      }
+    } catch (error) {
+      const aside = get().aside;
+      if (aside?.id !== card.id) return;
+      pushToast(set, "error", describeError(error));
+      returnAside(set, [question]);
+    }
+  }
+  void startAside(run, set, get);
+}
+
+function endAsides(set: SetState, get: () => AppState) {
+  const run = get().asideRun;
+  if (!run) return;
+  set({ asideRun: undefined });
+  const aside = get().aside;
+  if (run.active || run.pending.length) {
+    if (run.active) void get().cancelBtw();
+    returnAside(set, run.active ? [run.active, ...run.pending] : run.pending);
+  } else if (aside && !aside.delivery) {
+    set({ aside: { ...aside, folded: true } });
+  }
 }
 
 function messageKey(message: AgentMessage): string {
@@ -498,6 +590,7 @@ const runtime = create<AppState>()((set, get) => ({
   treeLoading: false,
   branching: false,
   ...resetBtw(),
+  steeringTarget: "steer",
 
   commands: [],
   thinkingLevels: [],
@@ -593,6 +686,7 @@ const runtime = create<AppState>()((set, get) => ({
       promptEcho: undefined,
       localExecution: undefined,
       ...resetBtw(),
+      steeringTarget: "steer",
       toolRuns: {},
       retryProgress: {},
       subagents: {},
@@ -996,6 +1090,8 @@ const runtime = create<AppState>()((set, get) => ({
     }
   },
 
+  toggleAside: () => set(({ aside }) => aside ? { aside: { ...aside, folded: !aside.folded } } : {}),
+  dismissAside: () => set({ aside: undefined }),
   closeBtw: () => set({ btwView: undefined }),
 
   askBtw: async (question, recordId) => {
@@ -1135,6 +1231,14 @@ const runtime = create<AppState>()((set, get) => ({
     }
     const goalCommand = /^\/(?:goal|guided-goal)(?:\s|$)/.test(trimmed);
     const resume = trimmed === "." && !draftImages.length && (session?.continueShortcuts?.includes(".") ?? true);
+    if (!behavior && !commandOverride && routesToAside(state)) {
+      const run: AsideRun = state.asideRun ?? { pending: [] };
+      if (!state.asideRun) set({ asideRun: run });
+      run.pending.push(trimmed);
+      set({ draftText: "", ...(run.active && state.aside && { aside: { ...state.aside, queued: run.pending.length } }) });
+      await startAside(run, set, get);
+      return;
+    }
     const clearedImages: ImageContent[] = [];
     const promptEcho = !busy && !resume && !trimmed.startsWith("/") ? {
       id: `ui-prompt-${++promptSequence}`,
@@ -1243,6 +1347,7 @@ const runtime = create<AppState>()((set, get) => ({
       return;
     }
     try {
+      endAsides(set, get);
       await omp.send({ type: "abort" }, { timeoutMs: 30_000 });
       await get().refreshState();
     } catch (error) {
@@ -1378,7 +1483,12 @@ const runtime = create<AppState>()((set, get) => ({
       case "btw_record": {
         const record = frame.record as BtwRecord | undefined;
         if (!record?.id) return;
-        const running = (record.followUps?.at(-1) ?? record).status === "running";
+        const latest = record.followUps?.at(-1) ?? record;
+        const running = latest.status === "running";
+        const run = get().asideRun;
+        const ownsTurn = run?.active === latest.question && run?.active !== undefined
+          && (!run.topic || run.topic === record.id);
+        if (ownsTurn && running) run.topic = record.id;
         const { session, btwRecords } = get();
         const firstSideQuestion = btwRecords.length === 0;
         const entry = runtimes.get(id);
@@ -1389,10 +1499,16 @@ const runtime = create<AppState>()((set, get) => ({
             btwRecords: records.some((entry) => entry.id === record.id)
               ? records.map((entry) => entry.id === record.id ? record : entry)
               : [record, ...records],
+            ...(ownsTurn && running && state.aside && {
+              aside: { ...state.aside, recordId: record.id, turn: record.followUps?.length ?? 0 },
+            }),
             ...(running ? { btwRunningId: record.id }
               : state.btwRunningId === record.id ? { btwRunningId: undefined } : {}),
           };
         });
+        if (ownsTurn && !running && run.topic === record.id) {
+          void finishAside(run, latest.status === "error" || (latest.status === "complete" && Boolean(frame.inject)), set, get);
+        }
         return;
       }
       case "btw_delta": {
@@ -1507,7 +1623,10 @@ const runtime = create<AppState>()((set, get) => ({
         return;
       case "agent_end": {
         const terminal = frame.isTerminal !== false;
-        if (terminal) set({ busy: false });
+        if (terminal) {
+          endAsides(set, get);
+          set({ busy: false });
+        }
         return;
       }
       case "turn_end":
@@ -1912,6 +2031,10 @@ function handleExtensionRequest(request: ExtensionUIRequest, set: SetState, get:
       if (request.statusKey.startsWith("ompd:session-history:")) {
         const reply = remoteHistoryReplies.get(request.statusKey.slice("ompd:session-history:".length));
         if (request.statusText) reply?.resolve(request.statusText);
+        return;
+      }
+      if (request.statusKey === "ompd:steering-target") {
+        set({ steeringTarget: request.statusText === "aside" ? "aside" : "steer" });
         return;
       }
       if (request.statusKey === "ompd:python") {

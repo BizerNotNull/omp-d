@@ -23,6 +23,7 @@ export function ProjectSelector({ onOpenRemote }: { onOpenRemote: () => void }) 
   const switching = useSessionNavigation((state) => state.switchingProject);
   const switchingWorktree = useSessionNavigation((state) => state.switchingWorktree);
   const hydrating = useAppStore((state) => state.hydrating);
+  const sessionSwitching = useAppStore((state) => state.switching);
   const selectProject = useSessionNavigation((state) => state.selectProject);
   const records = useWorkspaceRegistry((state) => state.records);
   const togglePin = useWorkspaceRegistry((state) => state.togglePin);
@@ -116,7 +117,7 @@ export function ProjectSelector({ onOpenRemote }: { onOpenRemote: () => void }) 
   };
 
   return <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) { setQuery(""); setIndex(0); } }}>
-    <PopoverTrigger disabled={Boolean(switching || switchingWorktree || hydrating)} render={<button type="button" aria-label="Switch workspace" title={switching ?? (remote ? `${remote.destination}:${current}` : current || "Choose a workspace")} className="group flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-sidebar-border bg-sidebar-accent/30 p-2.5 text-left hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />}>
+    <PopoverTrigger disabled={Boolean(switching || switchingWorktree || hydrating || sessionSwitching)} render={<button type="button" aria-label="Switch workspace" title={switching ?? (remote ? `${remote.destination}:${current}` : current || "Choose a workspace")} className="group flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-sidebar-border bg-sidebar-accent/30 p-2.5 text-left hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />}>
       <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-sidebar-border bg-sidebar">{switching ? <LoaderCircle aria-label="Switching workspace" className="size-4 animate-spin motion-reduce:animate-none" /> : remote ? <Server aria-hidden="true" className="size-4 text-muted-foreground" /> : <FolderOpen aria-hidden="true" className="size-4 text-muted-foreground" />}</span>
       <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{switching ? worktreeName(switching) : remote ? `${remote.destination} · ${worktreeName(current)}` : current ? worktreeName(current) : "Choose a workspace"}</span>
       <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />

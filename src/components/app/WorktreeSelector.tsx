@@ -22,6 +22,7 @@ export function WorktreeSelector({ value, onSelect, allowAll = true, className }
   const listing = useSessionNavigation((state) => state.sessionListing);
   const loading = useSessionNavigation((state) => Boolean(state.switchingProject || state.switchingWorktree || (state.sessionsLoading && !state.sessionListing)));
   const hydrating = useAppStore((state) => state.hydrating);
+  const switching = useAppStore((state) => state.switching);
   const pinned = useSessionNavigation((state) => state.pinnedWorktrees);
   const recent = useSessionNavigation((state) => state.recentWorktrees);
   const togglePin = useSessionNavigation((state) => state.toggleWorktreePin);
@@ -63,7 +64,7 @@ export function WorktreeSelector({ value, onSelect, allowAll = true, className }
     listRef.current?.querySelector(`[data-option-index="${index}"]`)?.scrollIntoView({ block: "nearest" });
   }, [index]);
   const selected = directories.find((item) => sessionPathKey(item.cwd) === sessionPathKey(value));
-  const disabled = loading || hydrating;
+  const disabled = loading || hydrating || switching;
   const choose = (path: string) => { if (!disabled) { setOpen(false); onSelect(path); } };
 
   return <>

@@ -67,6 +67,7 @@ export function AppShell() {
   const remote = useAppStore((state) => state.remote);
   const activeRuntimeId = useAppStore((state) => state.activeRuntimeId);
   const hydrating = useAppStore((state) => state.hydrating);
+  const switching = useAppStore((state) => state.switching);
   const branching = useAppStore((state) => state.branching);
   const switchingProject = useSessionNavigation((state) => state.switchingProject);
   const switchingWorktree = useSessionNavigation((state) => state.switchingWorktree);
@@ -320,7 +321,7 @@ export function AppShell() {
             <div className={modelsOpen || selection || conversationLoading ? "hidden" : "@container flex min-h-0 flex-1 flex-col overflow-hidden"}>
               <RemoteFilesContext value={files.context}>
                 <ChatView key={`chat-${activeRuntimeId}`} />
-                <Composer key={`composer-${activeRuntimeId}`} active={!modelsOpen && !settingsOpen && !selection && !conversationLoading} onOpenModels={openModels} onOpenSettings={openSettings} onOpenUsage={openUsage} onResume={resumeSession} />
+                <Composer key={`composer-${activeRuntimeId}`} active={!modelsOpen && !settingsOpen && !selection && !conversationLoading && !switching} onOpenModels={openModels} onOpenSettings={openSettings} onOpenUsage={openUsage} onResume={resumeSession} />
               </RemoteFilesContext>
             </div>
             {(["local", "ssh"] as const).map((kind) => {

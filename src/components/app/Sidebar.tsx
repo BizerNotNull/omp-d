@@ -23,6 +23,7 @@ export function Sidebar({ searchRef, onOpenRemote, collapse }: { searchRef: Ref<
   const remote = useAppStore((state) => state.remote);
   const status = useAppStore((state) => state.status);
   const hydrating = useAppStore((state) => state.hydrating);
+  const switching = useAppStore((state) => state.switching);
   const branching = useAppStore((state) => state.branching);
   const session = useAppStore((state) => state.session);
   const activeRuntimeId = useAppStore((state) => state.activeRuntimeId);
@@ -58,7 +59,7 @@ export function Sidebar({ searchRef, onOpenRemote, collapse }: { searchRef: Ref<
   const switchingWorktree = useSessionNavigation((state) => state.switchingWorktree);
   const switchingWorkspace = Boolean(switchingProject || switchingWorktree);
   const replacing = !remote && (Boolean(switchingProject && !switchingWorktree) || replacingSessions);
-  const conversationPending = switchingWorkspace || hydrating || branching;
+  const conversationPending = switchingWorkspace || hydrating || switching || branching;
   const scrollRef = useRef<HTMLDivElement>(null);
   const restoration = useRef({ key: "", top: 0, pending: true });
   const emptyComposer = useRef<number | undefined>(undefined);

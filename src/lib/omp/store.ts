@@ -167,6 +167,7 @@ interface AppState {
   setDraftImages: (images: ImageContent[] | ((current: ImageContent[]) => ImageContent[])) => void;
   status: ConnectionStatus;
   hydrating: boolean;
+  switching: boolean;
   error?: string;
   cwd?: string;
   remote?: RemoteHost;
@@ -216,7 +217,7 @@ interface AppState {
   editorToken: number;
 
   bootstrap: () => Promise<void>;
-  connect: (cwd: string, prefs?: Partial<Preferences>, reuseSessionPath?: string) => Promise<void>;
+  connect: (cwd: string, prefs?: Partial<Preferences>, reuseSessionPath?: string, cached?: CachedTranscript) => Promise<void>;
   openRemote: (remote: RemoteHost, cwd: string, sessionPath?: string) => Promise<void>;
   restart: () => Promise<void>;
   disconnect: () => Promise<void>;
@@ -306,6 +307,33 @@ let noticeSeq = 0;
 let initialized = false;
 let frontend: Promise<number> | undefined;
 const runtimeModifiedTimes = new Map<number, number>();
+interface CachedTranscript {
+  session: RpcSessionState;
+  messages: AgentMessage[];
+  messageKeys: Set<string>;
+}
+const TRANSCRIPT_CACHE_LIMIT = 8;
+const transcriptCache = new Map<string, CachedTranscript>();
+function rememberTranscript(session: RpcSessionState | undefined, messages: AgentMessage[], messageKeys: Set<string>) {
+  const path = session?.sessionFile;
+  if (!path || !messages.length) return;
+  const key = sessionPathKey(path);
+  transcriptCache.delete(key);
+  transcriptCache.set(key, { session, messages, messageKeys });
+  while (transcriptCache.size > TRANSCRIPT_CACHE_LIMIT) {
+    const oldest = transcriptCache.keys().next().value;
+    if (oldest === undefined) break;
+    transcriptCache.delete(oldest);
+  }
+}
+function recallTranscript(path: string): CachedTranscript | undefined {
+  const key = sessionPathKey(path);
+  const cached = transcriptCache.get(key);
+  if (!cached) return undefined;
+  transcriptCache.delete(key);
+  transcriptCache.set(key, cached);
+  return cached;
+}
 const runtimeDisposers = new WeakMap<RuntimeStore, () => Promise<void>>();
 const runtimeReclaimers = new WeakMap<RuntimeStore, () => boolean>();
 function createRuntimeStore(id: number, initialSessionPath?: string, remote?: RemoteHost) {
@@ -543,6 +571,37 @@ function describeError(error: unknown): string {
   return String(error);
 }
 
+function sessionReset(): Partial<AppState> {
+  return {
+    error: undefined,
+    ...(remote ? { diagnostics: [] } : {}),
+    pending: [],
+    promptEcho: undefined,
+    localExecution: undefined,
+    ...resetBtw(),
+    steeringTarget: "steer",
+    toolRuns: {},
+    retryProgress: {},
+    subagents: {},
+    subagentMessages: {},
+    subagentsAvailable: undefined,
+    sessionTree: undefined,
+    messageBranches: [],
+    treeLoading: false,
+    branching: false,
+    commands: [],
+    thinkingLevels: [],
+    dialogs: [],
+    notices: [],
+    statusMarks: {},
+    widgets: {},
+    session: undefined,
+    stats: undefined,
+    gitStatus: undefined,
+    gitStatusError: undefined,
+  };
+}
+
 const runtime = create<AppState>()((set, get) => ({
   initialized: true,
   activeRuntimeId: id,
@@ -593,6 +652,7 @@ const runtime = create<AppState>()((set, get) => ({
   setDraftImages: (images) => set((state) => ({ draftImages: typeof images === "function" ? images(state.draftImages) : images })),
   status: "idle",
   hydrating: false,
+  switching: false,
   preferences: loadPreferences(),
 
   messages: [],
@@ -666,11 +726,14 @@ const runtime = create<AppState>()((set, get) => ({
     await get().connect(cwd);
   },
 
-  connect: async (cwd, prefs, reuseSessionPath) => {
+  connect: async (cwd, prefs, reuseSessionPath, cached) => {
     const ticket = ++connectTicket;
     const reuse = reuseSessionPath !== undefined;
-    const previousStartInfo = reuse ? get().startInfo : undefined;
-    const previousProtocolVersion = reuse ? get().protocolVersion : undefined;
+    const previousState = get();
+    const previousSessionPath = previousState.session?.sessionFile;
+    const optimistic = reuse && !remote && cached !== undefined;
+    const previousStartInfo = reuse ? previousState.startInfo : undefined;
+    const previousProtocolVersion = reuse ? previousState.protocolVersion : undefined;
     const started = performance.now();
     const recordPhase = (phase: "restore" | "hydrate" | "total", since: number) => {
       const duration = reportStartupPhase(phase, since);
@@ -694,44 +757,38 @@ const runtime = create<AppState>()((set, get) => ({
       : catalogSnapshot(catalogCacheKey(cwd, preferences));
     lastErrorTimestamp = undefined;
     latestRetryProgress = undefined;
-    set({
-      status: "starting",
-      hydrating: true,
-      error: undefined,
-      ...(remote && { diagnostics: [] }),
-      cwd,
-      preferences,
-      ...cachedCatalog,
-      messages: withMessageKeys([]).messages,
-      messageKeys: new Set<string>(),
-      pending: [],
-      promptEcho: undefined,
-      localExecution: undefined,
-      ...resetBtw(),
-      steeringTarget: "steer",
-      toolRuns: {},
-      retryProgress: {},
-      subagents: {},
-      subagentMessages: {},
-      subagentsAvailable: undefined,
-      sessionTree: undefined,
-      messageBranches: [],
-      treeLoading: false,
-      branching: false,
-      commands: [],
-      thinkingLevels: [],
-      dialogs: [],
-      notices: [],
-      statusMarks: {},
-      widgets: {},
-      session: undefined,
-      stats: undefined,
-      gitStatus: undefined,
-      gitStatusError: undefined,
-    });
-    set({ busy: false, queue: { steering: [], followUp: [] },
-      ...(reuse ? { startInfo: previousStartInfo, protocolVersion: previousProtocolVersion }
-        : { startInfo: undefined, protocolVersion: undefined }) });
+    if (optimistic) {
+      // Show the last known transcript immediately; the reused client resyncs below.
+      set({
+        ...sessionReset(),
+        status: "starting",
+        hydrating: false,
+        switching: true,
+        cwd,
+        preferences,
+        ...cachedCatalog,
+        session: cached.session,
+        messages: cached.messages,
+        messageKeys: cached.messageKeys,
+        busy: false,
+        queue: { steering: [], followUp: [] },
+      });
+    } else {
+      set({
+        status: "starting",
+        hydrating: true,
+        switching: false,
+        cwd,
+        preferences,
+        ...cachedCatalog,
+        messages: withMessageKeys([]).messages,
+        messageKeys: new Set<string>(),
+        ...sessionReset(),
+      });
+      set({ busy: false, queue: { steering: [], followUp: [] },
+        ...(reuse ? { startInfo: previousStartInfo, protocolVersion: previousProtocolVersion }
+          : { startInfo: undefined, protocolVersion: undefined }) });
+    }
     if (!remote) bindCatalog(catalogCacheKey(cwd, preferences));
     savePreferences(preferences);
     try {
@@ -766,6 +823,18 @@ const runtime = create<AppState>()((set, get) => ({
           if (ticket !== connectTicket) return;
         }
         if (!reuse) initialSessionPath = undefined;
+        if (optimistic && !restored) {
+          transcriptCache.delete(sessionPathKey(restoreSession));
+          if (entry) entry.path = previousSessionPath;
+          set({
+            ...sessionReset(),
+            status: "starting",
+            hydrating: true,
+            switching: false,
+            messages: withMessageKeys([]).messages,
+            messageKeys: new Set<string>(),
+          });
+        }
         if (restored) recordPhase("restore", restoreStarted);
         else pushNotice(set, "warning", "The previous session is unavailable; starting a fresh conversation.");
       }
@@ -773,7 +842,7 @@ const runtime = create<AppState>()((set, get) => ({
       const hydrateStarted = performance.now();
       await get().refreshAll();
       if (ticket !== connectTicket) return;
-      set({ hydrating: false });
+      set({ hydrating: false, switching: false });
       if (remote) void get().fetchModels();
       await syncModelDefaults();
       if (ticket !== connectTicket) return;
@@ -784,7 +853,7 @@ const runtime = create<AppState>()((set, get) => ({
     } catch (error) {
       if (remote && ticket === connectTicket) await omp.stop().catch(() => {});
       if (ticket !== connectTicket) return;
-      set({ status: "error", hydrating: false, error: describeError(error), sessionsLoading: false });
+      set({ status: "error", hydrating: false, switching: false, error: describeError(error), sessionsLoading: false });
     }
   },
 
@@ -801,7 +870,7 @@ const runtime = create<AppState>()((set, get) => ({
 
   disconnect: async () => {
     ++connectTicket;
-    set({ ...resetBtw(), status: "stopped", hydrating: false, promptEcho: undefined, localExecution: undefined });
+    set({ ...resetBtw(), status: "stopped", hydrating: false, switching: false, promptEcho: undefined, localExecution: undefined });
     if (activeRuntime === runtime) discardSpare();
     catalogSubscription?.();
     subscribedCatalogKey = undefined;
@@ -947,6 +1016,10 @@ const runtime = create<AppState>()((set, get) => ({
           pending: [],
           toolRuns: {},
         }));
+        if (!remote) {
+          const latest = get();
+          rememberTranscript(latest.session, latest.messages, latest.messageKeys);
+        }
       }
     } catch (error) {
       if (current()) {
@@ -1058,6 +1131,10 @@ const runtime = create<AppState>()((set, get) => ({
         messageBranches: state.sessionTree ? projectMessageBranches(state.sessionTree, res.data?.messages ?? []) : [],
         pending: [],
       }));
+      if (!remote && res.data?.messages) {
+        const latest = get();
+        rememberTranscript(latest.session, latest.messages, latest.messageKeys);
+      }
     } catch {
       // ignore
     }
@@ -2189,7 +2266,7 @@ runtime.subscribe((state, previous) => {
 runtimeReclaimers.set(runtime, () => {
   const state = runtime.getState();
   return state.status === "ready" && !state.hydrating && !state.branching && !state.busy && !state.submitting
-    && state.startInfo?.generation !== undefined && state.startInfo.generation === omp.generation && omp.ready !== undefined
+    && !state.switching && state.startInfo?.generation !== undefined && state.startInfo.generation === omp.generation && omp.ready !== undefined
     && !state.localExecution && !state.dialogs.length && !state.pending.length
     && !state.draftText && !state.draftImages.length && !state.droppedImagesPending
     && !state.queue.steering.length && !state.queue.followUp.length && !state.queue.liveSteered
@@ -2530,7 +2607,7 @@ async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "d
       runtimes.get(reusable.id)!.path = path;
       runtimeModifiedTimes.set(reusable.id, 0);
       reusable.store.setState({ preferences });
-      const restoring = reusable.store.getState().connect(cwd, undefined, path);
+      const restoring = reusable.store.getState().connect(cwd, undefined, path, recallTranscript(path));
       if (activeRuntime !== reusable.store) selectRuntime(reusable.id, true);
       await restoring;
       if (activeRuntime === reusable.store && reusable.store.getState().status === "ready") prewarmRuntime(cwd, preferences);
@@ -2554,7 +2631,7 @@ async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "d
   if (remote) store.setState({ cwd });
   subscribeRuntime(store);
   if (spare && path) {
-    const restoring = store.getState().connect(cwd, undefined, path);
+    const restoring = store.getState().connect(cwd, undefined, path, !remote ? recallTranscript(path) : undefined);
     selectRuntime(id, true);
     await restoring;
   } else {

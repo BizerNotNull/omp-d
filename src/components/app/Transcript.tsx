@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Archive, ArrowUpRight, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Lightbulb, LoaderCircle, Pencil, Scissors, Sparkles, SquareTerminal } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Archive, ArrowUpRight, Braces, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Lightbulb, LoaderCircle, Pencil, Scissors, Sparkles, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PromptText } from "./PromptText";
 import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
@@ -8,7 +8,8 @@ import { hasVisibleAssistantContent, indexRepeatedErrors, repeatedError, type Er
 import { skillPromptText } from "@/lib/omp/skill-references";
 import type { AgentMessage, AssistantMessage, ThinkingContent, ToolCallContent, ToolResultMessage } from "@/lib/omp/types";
 import { pythonSourceFromShellCommand, type LocalExecution } from "@/lib/omp/local-execution";
-import { useAppStore, type ToolRun } from "@/lib/omp/store";
+import type { ToolRun } from "@/lib/omp/store";
+import { useRuntimeStore } from "@/lib/omp/runtime-context";
 import {
   contentText,
   firstLine,
@@ -41,7 +42,7 @@ export function Transcript(props: {
   viewport: RefObject<HTMLDivElement | null>;
   onPrepend: (element: HTMLDivElement) => void;
 }) {
-  const sessionId = useAppStore((state) => state.session?.sessionId);
+  const sessionId = useRuntimeStore((state) => state.session?.sessionId);
   return <SessionTranscript key={sessionId ?? "no-session"} {...props} />;
 }
 
@@ -123,20 +124,30 @@ export function SessionTranscript({
   viewport: RefObject<HTMLDivElement | null>;
   onPrepend: (element: HTMLDivElement) => void;
 }) {
-  const promptEcho = useAppStore((state) => state.promptEcho);
-  const toolRuns = useAppStore((state) => state.toolRuns);
-  const retryProgress = useAppStore((state) => state.retryProgress);
-  const messageBranches = useAppStore((state) => state.messageBranches);
-  const busy = useAppStore((state) => state.busy);
-  const localExecution = useAppStore((state) => state.localExecution);
-  const branching = useAppStore((state) => state.branching);
-  const treeLoading = useAppStore((state) => state.treeLoading);
-  const status = useAppStore((state) => state.status);
-  const pendingAsyncWork = useAppStore((state) => state.session?.hasPendingAsyncWork);
-  const queue = useAppStore((state) => state.queue);
+  const promptEcho = useRuntimeStore((state) => state.promptEcho);
+  const toolRuns = useRuntimeStore((state) => state.toolRuns);
+  const retryProgress = useRuntimeStore((state) => state.retryProgress);
+  const messageBranches = useRuntimeStore((state) => state.messageBranches);
+  const busy = useRuntimeStore((state) => state.busy);
+  const localExecution = useRuntimeStore((state) => state.localExecution);
+  const branching = useRuntimeStore((state) => state.branching);
+  const treeLoading = useRuntimeStore((state) => state.treeLoading);
+  const status = useRuntimeStore((state) => state.status);
+  const pendingAsyncWork = useRuntimeStore((state) => state.session?.hasPendingAsyncWork);
+  const queue = useRuntimeStore((state) => state.queue);
   const controlsDisabled = busy || branching || treeLoading || status !== "ready" || Boolean(pendingAsyncWork || localExecution)
     || queue.steering.length > 0 || queue.followUp.length > 0;
-  const historyTools = useMemo(() => indexTools(messages), [messages]);
+  const historyToolsCache = useRef<{ messages: AgentMessage[]; tools: typeof emptyToolIndex }>({
+    messages: [], tools: emptyToolIndex,
+  });
+  const historyTools = useMemo(() => {
+    const cached = historyToolsCache.current;
+    const extendsCache = messages.length >= cached.messages.length
+      && cached.messages.every((message, index) => messages[index] === message);
+    const next = indexTools(messages, extendsCache ? cached.tools : emptyToolIndex);
+    historyToolsCache.current = { messages, tools: next };
+    return next;
+  }, [messages]);
   const [windowStart, setWindowStart] = useState(() => {
     const index = previousHistoryStart(messages, messages.length, historyTools.callIds);
     return { index, message: messages[index] };
@@ -343,7 +354,7 @@ function InferenceSpinner() {
 }
 
 function BranchControls({ branch, disabled }: { branch: MessageBranch; disabled: boolean }) {
-  const switchBranch = useAppStore((state) => state.switchBranch);
+  const switchBranch = useRuntimeStore((state) => state.switchBranch);
   if (branch.alternatives.length < 2) return null;
   return (
     <div className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -376,7 +387,7 @@ function BranchControls({ branch, disabled }: { branch: MessageBranch; disabled:
   );
 }
 
-function UserBubble({ message, text = messagePlainText(message), branch, disabled }: {
+const UserBubble = memo(function UserBubble({ message, text = messagePlainText(message), branch, disabled }: {
   message: AgentMessage;
   text?: string;
   branch?: MessageBranch;
@@ -386,7 +397,7 @@ function UserBubble({ message, text = messagePlainText(message), branch, disable
   const agentAttributed = message.attribution === "agent";
   const editable = Boolean(branch) && message.role === "user" && !message.synthetic && !agentAttributed;
   const canSwitchBranch = Boolean(branch && branch.alternatives.length > 1);
-  const forkMessage = useAppStore((state) => state.forkMessage);
+  const forkMessage = useRuntimeStore((state) => state.forkMessage);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text);
   const [saving, setSaving] = useState(false);
@@ -466,9 +477,9 @@ function UserBubble({ message, text = messagePlainText(message), branch, disable
       )}
     </article>
   );
-}
+});
 
-function AssistantBlock({
+const AssistantBlock = memo(function AssistantBlock({
   message,
   results,
   toolRuns,
@@ -481,7 +492,7 @@ function AssistantBlock({
   streaming: boolean;
   repetition?: ErrorRepetition;
 }) {
-  const cwd = useAppStore((state) => remoteMessageDirectories.get(message) ?? state.cwd);
+  const cwd = useRuntimeStore((state) => remoteMessageDirectories.get(message) ?? state.cwd);
   const blocks = Array.isArray(message.content) ? message.content : [];
   const hasVisible = hasVisibleAssistantContent(message);
   const hasText = blocks.some(
@@ -556,7 +567,7 @@ function AssistantBlock({
       )}
     </article>
   );
-}
+});
 
 function CopyResponseButton({ content }: { content: AssistantMessage["content"] }) {
   const [result, setResult] = useState<"copied" | "failed">();
@@ -629,11 +640,14 @@ function ExecutionCard({ kind, source, excludeFromContext, output, running, canc
   truncated?: boolean;
 }) {
   return (
-    <div className="my-1 min-w-0 rounded-lg border bg-muted/30">
+    <div className={cn("exec-card relative my-1 min-w-0 overflow-hidden rounded-lg border bg-muted/30", kind === "python" ? "exec-python" : "exec-shell", running && "exec-running")}>
+      {running && <div aria-hidden="true" className="exec-progress" />}
       <div className="flex flex-wrap items-center gap-x-2 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
-        <SquareTerminal aria-hidden="true" className="size-3.5" />
-        {kind === "python" ? "Python" : "Shell"}
-        {excludeFromContext && <span>Outside model context</span>}
+        {kind === "python"
+          ? <Braces aria-hidden="true" className="exec-card-icon size-3.5" />
+          : <SquareTerminal aria-hidden="true" className="exec-card-icon size-3.5" />}
+        <span className="font-medium text-foreground/80">{kind === "python" ? "Python" : "Shell"}</span>
+        {excludeFromContext && <span className="exec-tag">Outside model context</span>}
         <span className={cn("ml-auto", !cancelled && exitCode !== undefined && exitCode !== 0 && "text-destructive")}>
           {running ? "Running…" : cancelled ? "Cancelled" : exitCode === undefined ? null : `Exit ${exitCode}`}
         </span>
@@ -719,7 +733,7 @@ export function TranscriptEmpty() {
 }
 
 function Suggestion({ label, text }: { label: string; text: string }) {
-  const setEditorText = useAppStore((state) => state.setEditorText);
+  const setEditorText = useRuntimeStore((state) => state.setEditorText);
   return (
     <button
       type="button"

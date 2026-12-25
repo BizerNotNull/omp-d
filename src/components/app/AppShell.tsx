@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { FolderOpen, LoaderCircle } from "lucide-react";
+import { Columns2, FolderOpen, LoaderCircle } from "lucide-react";
 import { RemoteFilesContext } from "./RemoteFileLink";
 import { useRemoteFiles } from "./RemoteFilesPanel";
 import { invoke } from "@/lib/diagnostics";
@@ -8,8 +8,7 @@ import { Sidebar } from "./Sidebar";
 import { Button } from "@/components/ui/button";
 import { WindowTitleBar } from "./WindowTitleBar";
 import { cn } from "@/lib/utils";
-import { ChatView } from "./ChatView";
-import { Composer } from "./Composer";
+import { Stage } from "./Stage";
 import { RightPanel } from "./RightPanel";
 import { GitActionDialog, type GitActionRequest, type GitOperation } from "./GitChangesActions";
 import { PlanUsagePopover } from "./PlanUsagePopover";
@@ -19,12 +18,15 @@ import { Toasts } from "./Toasts";
 import { ModelPicker } from "./ModelPicker";
 import { ProviderLogin } from "./ProviderLogin";
 import { SettingsPage } from "./SettingsPage";
+import { StatsPage } from "./StatsPage";
 import { RemoteWorkspaceDialog } from "./RemoteWorkspaceDialog";
 import { QuickSwitcher } from "./QuickSwitcher";
 import { catalogCacheKey, invalidateCatalog, splitExtraArgs } from "@/lib/omp/model-catalog";
 import { usePlanUsage } from "@/lib/omp/plan-usage";
 import { canCommitSession, useAppStore } from "@/lib/omp/store";
 import { sessionPathKey, useSessionNavigation } from "@/lib/omp/navigation";
+import { MAX_STAGE_PANES, useStageStore } from "@/lib/omp/stage";
+import { defaultStatsDashboardArgs, type StatsDashboardArgs } from "@/lib/omp/stats-dashboard";
 import { stripAnsi } from "@/lib/omp/format";
 import { InspectorDetail } from "./InspectorDetail";
 import { useInspectorData, type InspectorSelection } from "@/lib/omp/inspector-data";
@@ -67,7 +69,6 @@ export function AppShell() {
   const remote = useAppStore((state) => state.remote);
   const activeRuntimeId = useAppStore((state) => state.activeRuntimeId);
   const hydrating = useAppStore((state) => state.hydrating);
-  const switching = useAppStore((state) => state.switching);
   const branching = useAppStore((state) => state.branching);
   const switchingProject = useSessionNavigation((state) => state.switchingProject);
   const switchingWorktree = useSessionNavigation((state) => state.switchingWorktree);
@@ -77,8 +78,13 @@ export function AppShell() {
   const conversationLoading = workspacePending || hydrating || branching;
   const theme = useAppStore((state) => state.preferences.theme);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [statsArgs, setStatsArgs] = useState<StatsDashboardArgs>(defaultStatsDashboardArgs);
+  const pageOpen = settingsOpen || statsOpen;
   const [remoteDialog, setRemoteDialog] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [switcherMode, setSwitcherMode] = useState<"switch" | "beside">("switch");
+  const stagePanes = useStageStore((state) => state.panes);
   const sessionSearchRef = useRef<HTMLInputElement>(null);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [loginProvider, setLoginProvider] = useState<string>();
@@ -203,28 +209,29 @@ export function AppShell() {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && event.key === ",") {
+      if (!statsOpen && (event.metaKey || event.ctrlKey) && event.key === ",") {
         event.preventDefault();
         openSettings();
-      } else if (!settingsOpen && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !event.altKey && !event.isComposing) {
+      } else if (!pageOpen && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !event.altKey && !event.isComposing) {
         event.preventDefault();
+        setSwitcherMode("switch");
         setSwitcherOpen((value) => !value);
-      } else if (!settingsOpen && (event.ctrlKey || event.metaKey) && event.code === "Backquote" && !event.altKey) {
+      } else if (!pageOpen && (event.ctrlKey || event.metaKey) && event.code === "Backquote" && !event.altKey) {
         event.preventDefault();
         toggleTerminal();
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [toggleTerminal, openSettings, settingsOpen]);
+  }, [toggleTerminal, openSettings, statsOpen, pageOpen]);
 
   function closePanel() {
     setUsageOpen(false);
     setPanelOpen(false);
   }
 
-  function openUsage() {
-    if (remote) {
+  const openUsage = useCallback(() => {
+    if (useAppStore.getState().remote) {
       useAppStore.getState().notify("info", "Provider usage is unavailable over SSH.");
       return;
     }
@@ -232,19 +239,29 @@ export function AppShell() {
     setInspectorCollapsed(false);
     setUsageOpen(true);
     void usage.refresh(true);
-  }
+  }, [usage.refresh]);
 
-  function openModels() {
+  const openModels = useCallback(() => {
     setUsageOpen(false);
     setModelsOpen(true);
-  }
+  }, []);
 
-  function focusSessionSearch() {
+  const openStats = useCallback((args: StatsDashboardArgs) => {
+    if (useAppStore.getState().remote) {
+      useAppStore.getState().notify("info", "Stats dashboard is unavailable over SSH.");
+      return;
+    }
+    setUsageOpen(false);
+    setStatsArgs(args);
+    setStatsOpen(true);
+  }, []);
+
+  const focusSessionSearch = useCallback(() => {
     setSessionsCollapsed(false);
     requestAnimationFrame(() => sessionSearchRef.current?.focus());
-  }
+  }, []);
 
-  function resumeSession(query: string) {
+  const resumeSession = useCallback((query: string) => {
     const app = useAppStore.getState();
     if (app.remote) {
       if (query) void app.switchSession(query);
@@ -267,7 +284,7 @@ export function AppShell() {
     }
     navigation.setQuery(query);
     focusSessionSearch();
-  }
+  }, [focusSessionSearch]);
 
   function completeLogin() {
     setLoginProvider(undefined);
@@ -279,14 +296,22 @@ export function AppShell() {
   return (
     <TooltipProvider>
       {settingsOpen && <SettingsPage onClose={() => setSettingsOpen(false)} />}
-      <div className={settingsOpen ? "hidden" : "flex h-full w-full flex-col bg-background text-foreground"}>
-        {!settingsOpen && <WindowTitleBar
+      {statsOpen && <StatsPage port={statsArgs.port} host={statsArgs.host} onClose={() => setStatsOpen(false)} />}
+      <div className={pageOpen ? "hidden" : "flex h-full w-full flex-col bg-background text-foreground"}>
+        {!pageOpen && <WindowTitleBar
           onOpenSettings={openSettings}
           actions={cwd && !modelsOpen && !conversationLoading && (
             <>
             <Button variant="ghost" size="icon-sm" className="size-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
-              onClick={() => setSwitcherOpen(true)} aria-label="Quick switch" aria-keyshortcuts="Control+K Meta+K" title="Quick switch (Ctrl+K)">
+              onClick={() => { setSwitcherMode("switch"); setSwitcherOpen(true); }} aria-label="Quick switch" aria-keyshortcuts="Control+K Meta+K" title="Quick switch (Ctrl+K)">
               <svg aria-hidden="true" viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M3 5h14M3 10h14M3 15h8" /></svg>
+            </Button>
+            <Button variant="ghost" size="icon-sm" disabled={stagePanes.length >= MAX_STAGE_PANES}
+              className="size-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
+              onClick={() => { setSwitcherMode("beside"); setSwitcherOpen(true); }}
+              aria-label={stagePanes.length ? "Add split pane" : "Open beside in split view"}
+              title={stagePanes.length >= MAX_STAGE_PANES ? "Split view is full" : stagePanes.length ? "Add pane (open beside)" : "Open beside (split view)"}>
+              <Columns2 aria-hidden="true" className="size-4" />
             </Button>
             {files.context && <Button variant="ghost" size="icon-sm" className={cn("size-7 shrink-0 rounded-md text-muted-foreground", files.open && !files.collapsed && "bg-muted text-foreground")}
               onClick={files.toggle} aria-label="Remote files" aria-pressed={files.open && !files.collapsed} title="Remote files">
@@ -314,28 +339,28 @@ export function AppShell() {
         {cwd && <div className="relative flex min-h-0 flex-1">
           {!modelsOpen && <Sidebar collapse={[sessionsCollapsed, setSessionsCollapsed]} searchRef={sessionSearchRef} onOpenRemote={() => setRemoteDialog(true)} />}
           <main className="relative flex min-w-0 flex-1 flex-col">
-            {modelsOpen && <div className={loginProvider ? "hidden" : "flex min-h-0 flex-1 flex-col"}><ModelPicker active={!settingsOpen && !loginProvider} onClose={() => setModelsOpen(false)} onLoginRequest={setLoginProvider} /></div>}
+            {modelsOpen && <div className={loginProvider ? "hidden" : "flex min-h-0 flex-1 flex-col"}><ModelPicker active={!pageOpen && !loginProvider} onClose={() => setModelsOpen(false)} onLoginRequest={setLoginProvider} /></div>}
             {modelsOpen && loginProvider && !remote && <ProviderLogin key={`${cwd}:${loginProvider}`} provider={loginProvider} options={{ cwd, binary: preferences.binary.trim() || "omp", extraArgs: splitExtraArgs(preferences.extraArgs) }} onBack={() => setLoginProvider(undefined)} onSuccess={completeLogin} />}
-            {!modelsOpen && conversationLoading && !selection && <div role="status" className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-4 animate-spin motion-reduce:animate-none" />{branching ? "Loading conversation branch…" : "Loading conversation…"}</div>}
             {!modelsOpen && selection && <InspectorDetail selection={selection} data={inspector} onSelect={inspect} onClose={() => setInspection(undefined)} gitDisabled={gitDisabled} onGitAction={requestGitAction} />}
-            <div className={modelsOpen || selection || conversationLoading ? "hidden" : "@container flex min-h-0 flex-1 flex-col overflow-hidden"}>
+            <div className={cn("@container min-h-0 flex-1 flex-col overflow-hidden", modelsOpen || selection ? "hidden" : "flex")}>
               <RemoteFilesContext value={files.context}>
-                <ChatView key={`chat-${activeRuntimeId}`} />
-                <Composer key={`composer-${activeRuntimeId}`} active={!modelsOpen && !settingsOpen && !selection && !conversationLoading && !switching} onOpenModels={openModels} onOpenSettings={openSettings} onOpenUsage={openUsage} onResume={resumeSession} />
+                <Stage workspacePending={workspacePending} interactive={!modelsOpen && !pageOpen && !selection}
+                  remoteFilesFor={files.contextFor} onOpenModels={openModels} onOpenSettings={openSettings}
+                  onOpenUsage={openUsage} onOpenStats={openStats} onResume={resumeSession} />
               </RemoteFilesContext>
             </div>
             {(["local", "ssh"] as const).map((kind) => {
               const target = terminals[kind];
               const selected = kind === terminalKind;
               if (!target || (selected && !terminalMatches)) return null;
-              const visible = selected && terminalVisible && !settingsOpen && !modelsOpen && !conversationLoading;
+              const visible = selected && terminalVisible && !pageOpen && !modelsOpen && !conversationLoading;
               return <Suspense key={JSON.stringify([kind, target.destination, target.cwd])} fallback={visible ? <div role="status" className="flex items-center gap-2 border-t p-3 text-xs text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" />Loading terminal…</div> : null}>
                 <TerminalPanel target={target} open={visible} onHide={() => setTerminals((current) =>
                   current[kind] === target ? { ...current, [kind]: { ...target, open: false } } : current)} />
               </Suspense>;
             })}
           </main>
-          {files.render(!modelsOpen && !conversationLoading && !settingsOpen)}
+          {files.render(!modelsOpen && !conversationLoading && !pageOpen)}
           {panelOpen && !modelsOpen && !files.open && (
             <RightPanel collapse={[inspectorCollapsed, setInspectorCollapsed]} data={inspector} onInspect={inspect} onClose={closePanel}
               gitDisabled={gitDisabled} gitPending={gitPending} agentCommitDisabled={!canAgentCommit} onGitAction={requestGitAction}
@@ -344,11 +369,11 @@ export function AppShell() {
         </div>}
         {cwd && <StatusBar terminalOpen={terminalVisible} onToggleTerminal={toggleTerminal} />}
       </div>
-      {action && !settingsOpen && !modelsOpen && !workspacePending && <GitActionDialog
+      {action && !pageOpen && !modelsOpen && !workspacePending && <GitActionDialog
         cwd={action.cwd} request={action.request} onClose={() => setGitAction(undefined)}
         onSubmit={(operation) => { void runGitAction(action, operation); }} />}
       {remoteDialog && <RemoteWorkspaceDialog onClose={() => setRemoteDialog(false)} />}
-      <QuickSwitcher open={switcherOpen && !settingsOpen} onClose={() => setSwitcherOpen(false)} />
+      <QuickSwitcher open={switcherOpen && !pageOpen} mode={switcherMode} onClose={() => setSwitcherOpen(false)} />
       <Toasts />
     </TooltipProvider>
   );

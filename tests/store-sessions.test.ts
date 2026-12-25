@@ -1,5 +1,5 @@
 import { beforeEach, expect, mock, test } from "bun:test";
-import { parseLocalExecution, pythonSourceFromShellCommand } from "../src/lib/omp/local-execution";
+import { localExecutionPrefix, parseLocalExecution, pythonSourceFromShellCommand } from "../src/lib/omp/local-execution";
 import type { AgentMessage, ImageContent, RpcCommand, SessionEntries, SessionListing, SessionTree, StartOptions } from "../src/lib/omp/types";
 
 const emptyEntries: SessionEntries = { entries: [], leafId: null };
@@ -479,6 +479,16 @@ test("only shell and Python command prefixes with a body select local execution"
   }
 });
 
+test("local execution prefixes map to the leading marker in the prompt", () => {
+  expect(localExecutionPrefix("  !echo shell")).toEqual({ from: 2, to: 3, kind: "shell", excludeFromContext: false });
+  expect(localExecutionPrefix("!! echo shell")).toEqual({ from: 0, to: 2, kind: "shell", excludeFromContext: true });
+  expect(localExecutionPrefix("\n$ print(1)\n")).toEqual({ from: 1, to: 2, kind: "python", excludeFromContext: false });
+  expect(localExecutionPrefix("  $$ print('你好')")).toEqual({ from: 2, to: 4, kind: "python", excludeFromContext: true });
+  for (const text of ["$HOME", "$ git status", "# Heading", "!", "$$ ", "echo !hi"]) {
+    expect(localExecutionPrefix(text)).toBeUndefined();
+  }
+});
+
 test.each([
   { draft: "!echo hello", command: "echo hello", private: false, python: false },
   { draft: "!!echo hello", command: "echo hello", private: true, python: false },
@@ -585,6 +595,104 @@ test("stopping a local command does not abort the streaming agent or clear its m
   expect(commands).not.toContain("abort");
   expect(commands).not.toContain("get_messages");
   expect(store.getState()).toMatchObject({ busy: true, pending, localExecution: undefined });
+});
+
+test("in-flight modes route steer, follow-up, aside and side-question shortcuts", async () => {
+  const commands: RpcCommand[] = [];
+  send = async (rpc) => { commands.push(rpc); return defaultSend(rpc); };
+  store.getState().applyFrame({ type: "agent_start" });
+  const submit = async (text: string, mode?: "steer" | "followUp" | "aside") => {
+    store.getState().setDraftText(text);
+    await store.getState().prompt(mode);
+  };
+  await submit("do now", "steer");
+  expect(commands.at(-1)).toMatchObject({ type: "prompt", message: "do now", streamingBehavior: "steer" });
+  await submit("after this", "followUp");
+  expect(commands.at(-1)).toMatchObject({ type: "prompt", message: "after this", streamingBehavior: "followUp" });
+  await submit("ask aside", "aside");
+  expect(commands.at(-1)).toMatchObject({ type: "btw", question: "ask aside", inject: true });
+  expect(store.getState().aside?.question).toBe("ask aside");
+  await submit("? quick question");
+  expect(commands.at(-1)).toMatchObject({ type: "btw", question: "quick question" });
+});
+
+test("queue shorthand and /queue split numbered lists into follow-ups", async () => {
+  const commands: RpcCommand[] = [];
+  send = async (rpc) => { commands.push(rpc); return defaultSend(rpc); };
+  store.getState().applyFrame({ type: "agent_start" });
+  store.getState().setDraftText("=>\n1. first\n2. second");
+  await store.getState().prompt();
+  expect(commands.filter((command) => command.type === "prompt").map((command) => ({
+    message: command.message, behavior: command.streamingBehavior,
+  }))).toEqual([
+    { message: "first", behavior: "followUp" },
+    { message: "second", behavior: "followUp" },
+  ]);
+  store.getState().setDraftText("/queue after yield");
+  await store.getState().prompt();
+  expect(commands.at(-1)).toMatchObject({ type: "prompt", message: "after yield", streamingBehavior: "followUp" });
+});
+
+test("queued messages can be edited, promoted, and delivered immediately", async () => {
+  const commands: RpcCommand[] = [];
+  send = async (rpc) => {
+    commands.push(rpc);
+    if (rpc.type === "remove_queued_message") return { data: { removed: true } };
+    if (rpc.type === "promote_queued_message") return { data: { promoted: true } };
+    return defaultSend(rpc);
+  };
+  store.getState().applyFrame({ type: "agent_start" });
+  store.getState().applyFrame({ type: "queue_update", steering: ["now"], followUp: ["later"] });
+  await store.getState().editQueued("later", "followUp");
+  expect(commands.at(-1)).toMatchObject({ type: "remove_queued_message", message: "later", queue: "followUp" });
+  expect(store.getState().draftText).toBe("later");
+  await store.getState().promoteQueued("later");
+  expect(commands.at(-1)).toMatchObject({ type: "promote_queued_message", message: "later" });
+  await store.getState().sendQueuedNow();
+  expect(commands.some((command) => command.type === "abort_and_deliver_queue")).toBe(true);
+});
+
+test("interrupt and send replaces the running turn and preserves attachments on failure", async () => {
+  const commands: RpcCommand[] = [];
+  send = async (rpc) => { commands.push(rpc); return defaultSend(rpc); };
+  const image: ImageContent = { type: "image", mimeType: "image/png", data: "AA==" };
+  store.getState().applyFrame({ type: "agent_start" });
+  store.getState().setDraftText("replace it");
+  store.getState().setDraftImages([image]);
+  await store.getState().interruptAndSend();
+  expect(commands.at(-1)).toMatchObject({ type: "abort_and_prompt", message: "replace it", images: [image] });
+  expect(store.getState()).toMatchObject({ draftText: "", draftImages: [], submitting: false });
+});
+
+test("stop restores queued messages to the draft", async () => {
+  const commands: RpcCommand[] = [];
+  send = async (rpc) => {
+    commands.push(rpc);
+    if (rpc.type === "abort_and_restore_queue") {
+      return { data: { steering: [{ text: "now" }], followUp: [{ text: "later", images: [{ type: "image", mimeType: "image/png", data: "AA==" }] }] } };
+    }
+    return defaultSend(rpc);
+  };
+  store.getState().applyFrame({ type: "agent_start" });
+  store.getState().setDraftText("keep me");
+  await store.getState().abort();
+  expect(commands.find((command) => command.type === "abort_and_restore_queue")).toBeDefined();
+  expect(store.getState().draftText).toBe("now\n\nlater\n\nkeep me");
+  expect(store.getState().draftImages).toHaveLength(1);
+});
+
+test("side answers can steer the main chat once", async () => {
+  const commands: RpcCommand[] = [];
+  send = async (rpc) => { commands.push(rpc); return defaultSend(rpc); };
+  store.getState().applyFrame({
+    type: "btw_record", inject: "Check the failing test first",
+    record: { id: "side", question: "What next?", answer: "Run the tests.", status: "complete" },
+  });
+  await store.getState().sendBtwInject("side", 0);
+  await store.getState().sendBtwInject("side", 0);
+  expect(commands.filter((command) => command.type === "steer").map((command) => command.message))
+    .toEqual(["Check the failing test first"]);
+  expect(store.getState().btwRecords[0].injectSent).toBe(true);
 });
 
 test("auto retry events attach attempt progress to the failing error messages", () => {

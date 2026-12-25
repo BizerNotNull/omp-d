@@ -22,8 +22,8 @@ const storeState = {
   status: "ready",
   queue: { steering: [], followUp: [] },
 };
-mock.module("@/lib/omp/store", () => ({
-  useAppStore: (selector: (state: typeof storeState) => unknown) => selector(storeState),
+mock.module("@/lib/omp/runtime-context", () => ({
+  useRuntimeStore: (selector: (state: typeof storeState) => unknown) => selector(storeState),
 }));
 Object.assign(globalThis, { document: { title: "", documentElement: { style: {} } } });
 // The store mock must be installed before the component module loads.

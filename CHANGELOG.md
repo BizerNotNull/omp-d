@@ -3,9 +3,10 @@
 ## Unreleased
 
 ### Added
-- Added a machine-grouped, pinnable workspace selector and Ctrl+K quick switch for workspaces and sessions across machines
-- Added cached remote session history, cross-workspace open-session visibility, and restoration of the last session with live runtime reuse
-- Enabled Unix SSH channels to share private OpenSSH control connections while keeping Windows connections independent
+- Added split-view sessions with independent runtime and draft state per pane
+- Added an in-app usage dashboard through `/stats`, including host and port options and persisted zoom controls
+- Added composer controls for in-flight delivery modes, queue editing and promotion, interrupt-and-send, and stop-and-continue
 
 ### Changed
-- Switching sessions now reuses an idle local runtime and shows cached transcripts for recently visited sessions instead of always starting a new client
+- Coalesced transcript updates per pane and staggered background settlement to support concurrent replies within the frame budget
+- Applied omp steering defaults and restored queued messages and unfinished asides when stopping a turn

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { FolderOpen, X } from "lucide-react";
 import type { FileTarget } from "@/lib/remote-reference";
-import { useAppStore } from "@/lib/omp/store";
+import { runtimeStore, useAppStore } from "@/lib/omp/store";
 import type { RemoteFiles } from "./RemoteFileLink";
 import { ResizablePanel } from "./ResizablePanel";
 
@@ -25,39 +25,39 @@ export function useRemoteFiles(runtime: number, destination: string | undefined,
     });
   }, [sessions, runtime]);
 
-  const files = useMemo<RemoteFiles | undefined>(() => {
-    if (!destination || !cwd) return;
-    function owner() {
-      const state = useAppStore.getState();
-      if (state.activeRuntimeId === runtime && state.remote?.destination === destination) return state;
-    }
+  const contextFor = useCallback((owner: number, ownerDestination: string | undefined, ownerCwd: string | undefined): RemoteFiles | undefined => {
+    if (!ownerDestination || !ownerCwd) return;
+    const ownerState = () => runtimeStore(owner)?.getState();
     return {
-      destination, cwd,
+      destination: ownerDestination, cwd: ownerCwd,
       open(target) {
-        if (!owner()) return;
+        const state = ownerState();
+        if (!state) return;
+        if (useAppStore.getState().activeRuntimeId !== owner) state.selectRuntime(owner);
         setDiscard(undefined);
         setCollapsed(false);
         setTabs((current) => {
           let found = false;
           const next = current.map((tab) => {
-            if (tab.runtime !== runtime || tab.destination !== destination) return tab;
+            if (tab.runtime !== owner || tab.destination !== ownerDestination) return tab;
             if (tab.target.path !== target.path) return tab.selected ? { ...tab, selected: false } : tab;
             found = true;
             return { ...tab, target, selected: true, hidden: false };
           });
-          if (!found) next.push({ runtime, destination, target, selected: true });
+          if (!found) next.push({ runtime: owner, destination: ownerDestination, target, selected: true });
           return next;
         });
       },
       add(text) {
-        const state = owner();
+        const state = ownerState();
         if (!state) return;
         state.setDraftText(state.draftText ? `${state.draftText}\n${text}` : text);
         state.notify("success", "Added to draft");
       },
-      error(error) { owner()?.notify("error", String(error)); },
+      error(error) { ownerState()?.notify("error", String(error)); },
     };
-  }, [runtime, destination, cwd]);
+  }, []);
+  const files = useMemo(() => contextFor(runtime, destination, cwd), [contextFor, runtime, destination, cwd]);
   const visible = tabs.filter((tab) => tab.runtime === runtime && tab.destination === destination);
   const selected = visible.find((tab) => tab.selected) ?? visible.at(-1);
   const open = Boolean(files && selected && !selected.hidden);
@@ -106,5 +106,5 @@ export function useRemoteFiles(runtime: number, destination: string | undefined,
       })}
     </ResizablePanel>;
   }
-  return { context: files, open, collapsed, setCollapsed, toggle, render };
+  return { context: files, contextFor, open, collapsed, setCollapsed, toggle, render };
 }

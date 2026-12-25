@@ -88,6 +88,19 @@ forwarded to the page; secrets remain transient and are redacted from auth
 events. Cancelling stops the worker. After success, the worker refreshes that
 provider's model discovery before the page reloads the CLI model catalog.
 
+## Stats dashboard
+
+`/stats` matches omp's `--port` and `--host` arguments and opens an in-app page
+that embeds the original `@oh-my-pi/omp-stats` dashboard. `stats.rs` locates the
+package installed with the configured omp and runs it under Bun on the requested
+address, or reuses an already-running dashboard there. The server stays available
+for the app session and is stopped during app exit cleanup. The dashboard uses
+the configured profile's stats database and session directory, and the page
+offers back, reload, and open-in-browser controls. The embedded dashboard scales
+from 50% to 200% through persisted header controls or browser-style
+Ctrl/Cmd + wheel, plus/minus, and 0 shortcuts. The stats page is unavailable over
+SSH.
+
 ## Native configuration
 
 `/settings`, the toolbar and the settings keyboard shortcut open the same
@@ -232,6 +245,16 @@ unless a timestamp/role/tool-call key already exists. On `session_settled` (and
 after a session change) the store re-reads the full transcript, clears pending,
 and deduplicates by the same key.
 
+The store records every frame synchronously, while each transcript renders a
+paced snapshot: structural changes flush immediately, the focused pane
+coalesces text updates to roughly 32 ms, background panes update at roughly
+120 ms, and the frame scheduler runs at most one pane flush per animation frame
+with the focused pane first. Background settlement swaps to the appended
+message on its own scheduler turn so concurrent completions do not stack one
+frame. Streaming Markdown splits only at unambiguous top-level blank lines and
+fences, memoizes completed parts, and retains those parts when a response
+settles so only stream-sensitive tables and diagram fences re-render.
+
 Tool calls are looked up by `toolCallId`: assistant `toolCall` blocks render a
 card with the matching `toolResult`; orphan results render standalone.
 `tool_execution_start/update/end` populate a live `toolRuns` map for running
@@ -281,6 +304,21 @@ view/scope preferences, and per-view scroll offsets persist locally. Session
 pages are cached separately from Agent runtime state, so selecting another
 conversation does not reset list navigation. Search temporarily spans all
 Worktrees without changing the selected scope.
+
+Split view (`stage.ts`) shows up to three runtimes side by side. Each pane renders
+through a runtime store context, so transcripts, dialogs, drafts, and composer
+commands stay bound to that runtime while the focused pane drives sidebar
+navigation, Inspector, terminal, and model controls. Pane boundaries are
+memoized and subscribe directly to their runtime store, so unrelated AppShell
+updates and background streaming in one pane do not re-render sibling panes or
+the active workspace facade. Pane transcripts share one frame scheduler, and
+focusing a background pane immediately catches it up to its latest text. Panes
+open from session and workspace rows, the
+split button, or `Alt+Enter` in the quick switcher. Selecting another session
+replaces only the focused pane slot; closing a pane leaves its runtime running
+in the background. Runtimes displayed in a pane are never reclaimed for session
+switching, and narrow stages scroll horizontally to keep the focused pane in
+view.
 
 Selecting a saved session reuses its open runtime, or starts another child in
 that session's directory and opens the file with `switch_session`. It never

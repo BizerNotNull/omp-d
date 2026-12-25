@@ -5,11 +5,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { useAppStore, type DialogRequest } from "@/lib/omp/store";
+import type { DialogRequest } from "@/lib/omp/store";
+import { useRuntimeStore } from "@/lib/omp/runtime-context";
 import { HtmlFormDialog } from "./HtmlFormDialog";
 import { SendButton } from "./SendButton";
 export function AgentRequestCard() {
-  const dialogs = useAppStore((state) => state.dialogs);
+  const dialogs = useRuntimeStore((state) => state.dialogs);
   const dialog = dialogs[0];
   if (!dialog) return null;
   return (
@@ -22,8 +23,8 @@ export function AgentRequestCard() {
 }
 
 function RequestBody({ dialog }: { dialog: DialogRequest }) {
-  const cancelDialog = useAppStore((state) => state.cancelDialog);
-  const answerDialog = useAppStore((state) => state.answerDialog);
+  const cancelDialog = useRuntimeStore((state) => state.cancelDialog);
+  const answerDialog = useRuntimeStore((state) => state.answerDialog);
 
   if (dialog.method === "ask") {
     return <AskDialog dialog={dialog} onAnswer={answerDialog} onCancel={cancelDialog} />;

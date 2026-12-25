@@ -97,7 +97,11 @@
           previous = now;
         }
       }
-      check(rendered(tail("stream", turn)) && atBottom(viewport()), "Stream did not render through the final chunk or lost following");
+      const deadline = performance.now() + 2000;
+      while (!rendered(tail("stream", turn)) || !atBottom(viewport())) {
+        check(performance.now() < deadline, "Stream did not render through the final chunk or lost following");
+        await frame();
+      }
       store.setState({ messages: [...messages, assistant(turn, [text(response)])], pending: [], busy: false });
       await frame();
       await frame();

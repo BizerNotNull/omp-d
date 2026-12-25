@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
-import { CircleAlert, LoaderCircle, MessageSquarePlus, Pencil, Pin } from "lucide-react";
+import { CircleAlert, Columns2, LoaderCircle, MessageSquarePlus, Pencil, Pin } from "lucide-react";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
@@ -7,8 +7,9 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input";
 import { SearchInput } from "@/components/ui/search-input";
 import { cn } from "@/lib/utils";
-import { useAppStore } from "@/lib/omp/store";
+import { openRuntimeBeside, openSessionBeside, useAppStore } from "@/lib/omp/store";
 import { sessionPathKey, useSessionNavigation } from "@/lib/omp/navigation";
+import { MAX_STAGE_PANES, useStageStore } from "@/lib/omp/stage";
 import { normalizePinKey, pinKeyFor, rememberWorkspaceSessions, sameHost } from "@/lib/omp/workspaces";
 import { stripPrivateUse } from "@/lib/omp/format";
 import { WorktreeSelector } from "./WorktreeSelector";
@@ -60,6 +61,8 @@ export function Sidebar({ searchRef, onOpenRemote, collapse }: { searchRef: Ref<
   const switchingWorkspace = Boolean(switchingProject || switchingWorktree);
   const replacing = !remote && (Boolean(switchingProject && !switchingWorktree) || replacingSessions);
   const conversationPending = switchingWorkspace || hydrating || switching || branching;
+  const panes = useStageStore((state) => state.panes);
+  const stageFull = panes.length >= MAX_STAGE_PANES;
   const scrollRef = useRef<HTMLDivElement>(null);
   const restoration = useRef({ key: "", top: 0, pending: true });
   const emptyComposer = useRef<number | undefined>(undefined);
@@ -198,16 +201,28 @@ export function Sidebar({ searchRef, onOpenRemote, collapse }: { searchRef: Ref<
       {otherSessions.length > 0 && <div className="shrink-0 border-t border-sidebar-border/70 px-2 py-1.5">
         <div className="px-1 pb-1 text-[10px] text-muted-foreground">Other workspaces</div>
         <div className="max-h-32 space-y-0.5 overflow-y-auto overscroll-contain">
-          {otherSessions.map((entry) => <button key={entry.id} type="button" disabled={conversationPending} title={`${entry.title}\n${entry.remote ? `${entry.remote.destination}:` : ""}${entry.cwd}`} onClick={() => selectRuntime(entry.id)}
-            className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-sidebar-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">
-            {entry.dialogs > 0 ? <CircleAlert aria-label="Needs input" className="size-3 shrink-0 text-amber-500" />
-              : entry.busy ? <LoaderCircle aria-label="Agent running" className="size-3 shrink-0 animate-spin text-emerald-500 motion-reduce:animate-none" />
-              : <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />}
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[11px]">{entry.title}</span>
-              <span className="block truncate text-[10px] text-muted-foreground">{entry.remote?.destination ?? "Local"} · {entry.cwd}</span>
-            </span>
-          </button>)}
+          {otherSessions.map((entry) => {
+            const inPane = panes.includes(entry.id);
+            const splitDisabled = conversationPending || (stageFull && !inPane);
+            return <div key={entry.id} className="group flex min-w-0 items-center gap-0.5 rounded-md pr-1 hover:bg-sidebar-accent/60">
+              <button type="button" disabled={conversationPending} title={`${entry.title}\n${entry.remote ? `${entry.remote.destination}:` : ""}${entry.cwd}`} onClick={() => selectRuntime(entry.id)}
+                className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">
+                {entry.dialogs > 0 ? <CircleAlert aria-label="Needs input" className="size-3 shrink-0 text-amber-500" />
+                  : entry.busy ? <LoaderCircle aria-label="Agent running" className="size-3 shrink-0 animate-spin text-emerald-500 motion-reduce:animate-none" />
+                  : <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[11px]">{entry.title}</span>
+                  <span className="block truncate text-[10px] text-muted-foreground">{entry.remote?.destination ?? "Local"} · {entry.cwd}</span>
+                </span>
+              </button>
+              <button type="button" disabled={splitDisabled} aria-label={`Open ${entry.title} beside`}
+                title={splitDisabled ? "Close a pane before opening another" : "Open beside (split view)"}
+                onClick={() => openRuntimeBeside(entry.id)}
+                className={cn("shrink-0 rounded p-1.5 text-muted-foreground hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50", inPane ? "text-foreground" : "opacity-0 group-hover:opacity-100")}>
+                <Columns2 aria-hidden="true" className="size-3" />
+              </button>
+            </div>;
+          })}
         </div>
       </div>}
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 [overflow-anchor:none]" onScroll={(event) => {
@@ -221,6 +236,12 @@ export function Sidebar({ searchRef, onOpenRemote, collapse }: { searchRef: Ref<
               : remote ? item.path === session?.sessionFile : sessionPathKey(item.path) === sessionPathKey(session?.sessionFile);
             const pinKey = item.path ? pinKeyFor(remote, item.path) : "";
             const pinned = Boolean(pinKey && pinnedKeys.has(pinKey));
+            const inPane = Boolean(item.runtime && panes.includes(item.runtime.id));
+            const splitDisabled = conversationPending || (stageFull && !inPane);
+            const openBeside = () => {
+              if (item.runtime) openRuntimeBeside(item.runtime.id);
+              else if (item.path) void openSessionBeside({ path: item.path, cwd: item.cwd, ...(remote ? { remote } : {}) });
+            };
             return <div role="listitem" key={item.key} style={{ position: "absolute", top: (start + offset) * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0 }} className="pb-1">
               <ContextMenu.Root>
               <ContextMenu.Trigger className={cn("group flex h-full min-w-0 items-center rounded-lg", current ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60")}>
@@ -246,11 +267,19 @@ export function Sidebar({ searchRef, onOpenRemote, collapse }: { searchRef: Ref<
                     <Pencil aria-hidden="true" className="size-3" />
                   </button>
                 )}
+                {!current && <button type="button" disabled={splitDisabled} aria-label={`Open ${item.title} beside`}
+                  title={splitDisabled ? "Close a pane before opening another" : "Open beside (split view)"} onClick={openBeside}
+                  className={cn("mr-0.5 shrink-0 rounded p-1.5 text-muted-foreground hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50", inPane ? "text-foreground" : "opacity-0 group-hover:opacity-100")}>
+                  <Columns2 aria-hidden="true" className="size-3" />
+                </button>}
                 {item.path && <button type="button" aria-label={`${pinned ? "Unpin" : "Pin"} session ${item.title}`} aria-pressed={pinned} onClick={() => togglePin(pinKey)} className={cn("mr-1.5 shrink-0 rounded p-1.5 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring", !pinned && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")}><Pin aria-hidden="true" className={cn("size-3", pinned && "fill-current")} /></button>}
               </ContextMenu.Trigger>
               <ContextMenu.Portal>
                 <ContextMenu.Positioner className="z-50 outline-none">
                   <ContextMenu.Popup aria-label="Session actions" className="min-w-40 rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-none">
+                    <DropdownMenuItem disabled={current || splitDisabled || (!item.runtime && !item.path)} onClick={openBeside}>
+                      Open beside
+                    </DropdownMenuItem>
                     <DropdownMenuItem disabled={conversationPending || item.runtime?.busy || (item.runtime && item.runtime.status !== "ready")}
                       onClick={() => void regenerateTitle(item.runtime?.id, item.path, item.cwd)}>
                       Regenerate title

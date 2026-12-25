@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useState, type ComponentPropsWithoutRef } from "react";
+import { Fragment, createContext, memo, useCallback, useContext, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from "react-markdown";
 import { defaultHandlers } from "mdast-util-to-hast";
 import remarkGfm from "remark-gfm";
@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { SvgFigure } from "./SvgFigure";
 import { MermaidFigure } from "./MermaidFigure";
 import { NumericTableChart } from "./NumericTableChart";
-import { RemoteFileLink, RemoteFilesContext } from "./RemoteFileLink";
+import { RemoteFileLink, RemoteFilesContext, type RemoteFiles } from "./RemoteFileLink";
 
 const localLinkPaths = new WeakMap<NonNullable<ExtraProps["node"]>, string>();
 const remoteTargets = new WeakMap<NonNullable<ExtraProps["node"]>, FileTarget>();
@@ -27,18 +27,28 @@ const remotePlugins = [...remarkPlugins, remarkRemoteReferences];
 const StreamingSource = createContext<string | undefined>(undefined);
 const ParsedMarkdown = memo(ReactMarkdown);
 
-// Only split at unambiguous top-level block starts. Reference definitions,
-// raw HTML and nested fences can change the interpretation across a boundary.
-function streamParts(text: string) {
-  if (!/\n\n(?:#{1,6}[ \t]|`{3}|~{3})/.test(text) || /[\r\u2028\u2029]/.test(text)) return [text];
+// Only split at unambiguous top-level block starts and blank-line boundaries.
+// Reference definitions, raw HTML, lists across blank lines, indented blocks
+// and nested fences can change the interpretation across a boundary.
+export function streamParts(text: string) {
+  if (!/\n[ \t]*\n/.test(text) || /[\r\u2028\u2029]/.test(text)) return [text];
   const parts: string[] = [];
   let start = 0;
   let fence = "";
+  let blank = false;
+  let previousIsList = false;
   for (const match of text.matchAll(/^.*$/gm)) {
     const line = match[0];
     if (fence) {
       const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
-      if (close?.startsWith(fence)) fence = "";
+      if (close?.startsWith(fence)) {
+        fence = "";
+        previousIsList = false;
+      }
+      continue;
+    }
+    if (!line.trim()) {
+      blank = true;
       continue;
     }
     if (/[<\[]/.test(line)) return [text];
@@ -47,12 +57,21 @@ function streamParts(text: string) {
       if (marker[0] === "`" && line.slice(marker.length).includes("`")) return [text];
       fence = marker;
     } else if (/```|~~~/.test(line)) return [text];
-    if ((marker || /^#{1,6}[ \t]/.test(line)) && match.index > start && text.startsWith("\n\n", match.index - 2)) {
+    const heading = /^#{1,6}[ \t]/.test(line);
+    const list = /^ {0,3}(?:[-+*]|\d+[.)])[ \t]+/.test(line);
+    const safeStart = !/^(?: {4}|\t)/.test(line)
+      && !/^ {0,3}>/.test(line)
+      && !/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line)
+      && (!list || !previousIsList);
+    if (match.index > start && blank && (heading || marker || safeStart)) {
       const part = text.slice(start, match.index);
-      if (!parts.length && !part.trim()) continue;
-      parts.push(part);
-      start = match.index;
+      if (part.trim()) {
+        parts.push(part);
+        start = match.index;
+      }
     }
+    blank = false;
+    previousIsList = list;
   }
   parts.push(text.slice(start));
   return parts;
@@ -170,8 +189,47 @@ const components: Components & Record<"omp-svg-fence" | "omp-mermaid-fence", typ
   },
 };
 
+type UrlTransform = NonNullable<Options["urlTransform"]>;
+
+// Only tables and diagram fences read StreamingSource. Other parts render
+// identically whether or not the message is still streaming, so settlement
+// can keep their memoized trees instead of reparsing the whole response.
+function streamSensitive(part: string) {
+  return part.includes("|")
+    || /(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]*(?:svg|mermaid)(?:[ \t]|$)/im.test(part);
+}
+
+const MarkdownPart = memo(function MarkdownPart({ part, streaming, files, urlTransform }: {
+  part: string;
+  streaming: boolean;
+  files: RemoteFiles | undefined;
+  urlTransform: UrlTransform;
+}) {
+  return (
+    <StreamingSource value={streaming ? part : undefined}>
+      <ParsedMarkdown
+        remarkPlugins={files ? remotePlugins : remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        remarkRehypeOptions={remarkRehypeOptions}
+        components={components}
+        urlTransform={urlTransform}
+      >
+        {part}
+      </ParsedMarkdown>
+    </StreamingSource>
+  );
+}, (previous, next) => previous.part === next.part
+  && previous.files === next.files
+  && previous.urlTransform === next.urlTransform
+  && (!streamSensitive(previous.part) || previous.streaming === next.streaming));
+
 export const Markdown = memo(function Markdown({ text, className, streaming = false, cwd = "" }: { text: string; className?: string; streaming?: boolean; cwd?: string }) {
   const files = useContext(RemoteFilesContext);
+  const streamed = useRef(false);
+  const retainParts = streaming || streamed.current;
+  useLayoutEffect(() => {
+    streamed.current = streaming;
+  }, [streaming]);
   const urlTransform = useCallback<NonNullable<Options["urlTransform"]>>((url, key, node) => {
     if (key === "href" && node.tagName === "a") {
       if (files) {
@@ -190,19 +248,11 @@ export const Markdown = memo(function Markdown({ text, className, streaming = fa
   }, [cwd, files]);
   return (
     <div className={cn("chat-markdown", className)}>
-      {(streaming ? streamParts(text) : [text]).map((part, index) => (
-        <StreamingSource key={index} value={streaming ? part : undefined}>
+      {(retainParts ? streamParts(text) : [text]).map((part, index) => (
+        <Fragment key={index}>
           {index > 0 && "\n"}
-          <ParsedMarkdown
-            remarkPlugins={files ? remotePlugins : remarkPlugins}
-            rehypePlugins={rehypePlugins}
-            remarkRehypeOptions={remarkRehypeOptions}
-            components={components}
-            urlTransform={urlTransform}
-          >
-            {part}
-          </ParsedMarkdown>
-        </StreamingSource>
+          <MarkdownPart part={part} streaming={streaming} files={files} urlTransform={urlTransform} />
+        </Fragment>
       ))}
     </div>
   );

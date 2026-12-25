@@ -536,6 +536,9 @@ export interface BtwTurn {
   answer: string;
   status: "running" | "complete" | "cancelled" | "error" | "interrupted";
   error?: string;
+  /** Side-model steering prompt proposed for the main session. */
+  inject?: string;
+  injectSent?: boolean;
 }
 
 export interface BtwRecord extends BtwTurn {

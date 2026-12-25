@@ -267,6 +267,113 @@ body,
   -webkit-text-fill-color: transparent;
   color: transparent;
 }
+.exec-shell {
+  --exec-accent: var(--figure-warning);
+}
+.exec-python {
+  --exec-accent: var(--figure-c1);
+}
+.exec-mode {
+  border-color: color-mix(in oklch, var(--exec-accent) 60%, var(--border));
+  animation: exec-breathe 2.4s ease-in-out infinite;
+}
+@keyframes exec-breathe {
+  0%, 100% {
+    box-shadow:
+      0 0 0 1px color-mix(in oklch, var(--exec-accent) 28%, transparent),
+      0 0 18px -12px var(--exec-accent),
+      0 8px 30px -12px rgba(0, 0, 0, 0.45);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px color-mix(in oklch, var(--exec-accent) 50%, transparent),
+      0 0 28px -8px var(--exec-accent),
+      0 8px 30px -12px rgba(0, 0, 0, 0.45);
+  }
+}
+.exec-mode.exec-private {
+  border-color: color-mix(in oklch, var(--exec-accent) 82%, var(--border));
+  animation-duration: 1.6s;
+}
+.exec-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  padding: 0 0.4rem;
+  border: 1px solid color-mix(in oklch, var(--exec-accent) 45%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--exec-accent) 12%, transparent);
+  color: color-mix(in oklch, var(--exec-accent) 82%, var(--foreground));
+  font-weight: 600;
+  line-height: 1.45;
+}
+.exec-badge-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.exec-prefix {
+  background-image: linear-gradient(90deg, var(--exec-accent), color-mix(in oklch, var(--exec-accent) 45%, white), var(--exec-accent));
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  font-weight: 700;
+}
+.prompt-editor:focus .exec-prefix {
+  background-size: 200% 100%;
+  animation: exec-shimmer 1.8s linear infinite;
+}
+@keyframes exec-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: 0 0; }
+}
+.exec-pulse {
+  background: var(--exec-accent);
+  animation: exec-pulse 1.1s ease-in-out infinite;
+}
+@keyframes exec-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1); }
+}
+.exec-card {
+  border-color: color-mix(in oklch, var(--exec-accent) 35%, var(--border));
+  background: color-mix(in oklch, var(--exec-accent) 5%, var(--card));
+}
+.exec-card.exec-running {
+  border-color: color-mix(in oklch, var(--exec-accent) 60%, var(--border));
+  box-shadow: 0 0 18px -10px var(--exec-accent);
+}
+.exec-card-icon {
+  color: var(--exec-accent);
+}
+.exec-tag {
+  padding: 0 0.4rem;
+  border: 1px solid color-mix(in oklch, var(--exec-accent) 40%, var(--border));
+  border-radius: 999px;
+  color: color-mix(in oklch, var(--exec-accent) 78%, var(--foreground));
+}
+.exec-progress {
+  position: absolute;
+  top: 0;
+  left: -35%;
+  width: 35%;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--exec-accent), transparent);
+  animation: exec-progress 1.4s linear infinite;
+}
+@keyframes exec-progress {
+  from { left: -35%; }
+  to { left: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .exec-mode, .exec-card.exec-running, .exec-pulse, .exec-progress { animation: none !important; }
+  .exec-progress { display: none; }
+  .prompt-editor .exec-prefix { animation: none !important; background-size: 100% 100% !important; }
+}
 .prompt-editor {
   position: relative;
   overflow: auto;
@@ -300,7 +407,7 @@ body,
     color: HighlightText;
     forced-color-adjust: none;
   }
-  .magic-keyword { background: none; color: inherit; -webkit-text-fill-color: currentColor; }
+  .magic-keyword, .exec-prefix { background: none; color: inherit; -webkit-text-fill-color: currentColor; }
   .skill-reference-name { color: CanvasText; }
   .prompt-editor .skill-reference-selected .skill-reference-name { color: HighlightText; }
 }

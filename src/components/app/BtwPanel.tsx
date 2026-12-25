@@ -2,19 +2,19 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, LoaderCircle, MessageSquareText, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useAppStore } from "@/lib/omp/store";
+import { useRuntimeStore } from "@/lib/omp/runtime-context";
 import type { BtwRecord } from "@/lib/omp/types";
 import { ContentImage } from "./ContentImage";
 import { Markdown } from "./Markdown";
 
 function AsideCard({ active }: { active: boolean }) {
-  const aside = useAppStore((state) => state.aside);
-  const record = useAppStore((state) => state.aside?.recordId
+  const aside = useRuntimeStore((state) => state.aside);
+  const record = useRuntimeStore((state) => state.aside?.recordId
     ? state.btwRecords.find((entry) => entry.id === state.aside?.recordId) : undefined);
-  const cwd = useAppStore((state) => state.cwd);
-  const toggle = useAppStore((state) => state.toggleAside);
-  const dismiss = useAppStore((state) => state.dismissAside);
-  const cancel = useAppStore((state) => state.cancelBtw);
+  const cwd = useRuntimeStore((state) => state.cwd);
+  const toggle = useRuntimeStore((state) => state.toggleAside);
+  const dismiss = useRuntimeStore((state) => state.dismissAside);
+  const cancel = useRuntimeStore((state) => state.cancelBtw);
   useEffect(() => {
     if (!active) return;
     function onKey(event: KeyboardEvent) {
@@ -68,17 +68,17 @@ function AsideCard({ active }: { active: boolean }) {
 }
 
 export function BtwPanel({ active }: { active: boolean }) {
-  const view = useAppStore((state) => state.btwView);
-  const records = useAppStore((state) => state.btwRecords);
-  const runningId = useAppStore((state) => state.btwRunningId);
-  const starting = useAppStore((state) => state.btwStarting);
-  const loading = useAppStore((state) => state.btwLoading);
-  const error = useAppStore((state) => state.btwHistoryError);
-  const close = useAppStore((state) => state.closeBtw);
-  const cancel = useAppStore((state) => state.cancelBtw);
-  const branching = useAppStore((state) => state.branching);
-  const runtimeId = useAppStore((state) => state.activeRuntimeId);
-  const hasAside = useAppStore((state) => Boolean(state.aside));
+  const view = useRuntimeStore((state) => state.btwView);
+  const records = useRuntimeStore((state) => state.btwRecords);
+  const runningId = useRuntimeStore((state) => state.btwRunningId);
+  const starting = useRuntimeStore((state) => state.btwStarting);
+  const loading = useRuntimeStore((state) => state.btwLoading);
+  const error = useRuntimeStore((state) => state.btwHistoryError);
+  const close = useRuntimeStore((state) => state.closeBtw);
+  const cancel = useRuntimeStore((state) => state.cancelBtw);
+  const branching = useRuntimeStore((state) => state.branching);
+  const runtimeId = useRuntimeStore((state) => state.activeRuntimeId);
+  const hasAside = useRuntimeStore((state) => Boolean(state.aside));
   if (!view) return hasAside ? <AsideCard active={active} /> : null;
 
   const record = records[0];
@@ -117,17 +117,18 @@ export function BtwPanel({ active }: { active: boolean }) {
           <BtwTopic key={`${runtimeId}:${record.id}`} record={record} disabled={disabled} scroll />
         )
       ) : !starting && (!history || (!loading && !error)) && (
-        <p className="px-2.5 pt-1 pb-2.5 text-xs text-muted-foreground">No side questions yet. Type <code>/btw &lt;question&gt;</code> in the composer.</p>
+        <p className="px-2.5 pt-1 pb-2.5 text-xs text-muted-foreground">No side questions yet. Type <code>/btw &lt;question&gt;</code> or <code>? &lt;question&gt;</code> in the composer.</p>
       )}
     </section>
   );
 }
 
 function BtwTopic({ record, disabled, scroll }: { record: BtwRecord; disabled: boolean; scroll?: boolean }) {
-  const ask = useAppStore((state) => state.askBtw);
+  const ask = useRuntimeStore((state) => state.askBtw);
+  const sendInject = useRuntimeStore((state) => state.sendBtwInject);
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
-  const cwd = useAppStore((state) => state.cwd);
+  const cwd = useRuntimeStore((state) => state.cwd);
   const stickToBottom = useRef(true);
   useLayoutEffect(() => {
     const node = scrollRef.current;
@@ -151,6 +152,17 @@ function BtwTopic({ record, disabled, scroll }: { record: BtwRecord; disabled: b
             {turn.status === "cancelled" && <p className="text-xs text-muted-foreground">Side question stopped.</p>}
             {turn.status === "interrupted" && <p className="text-xs text-muted-foreground">Side question interrupted.</p>}
             {turn.status === "error" && <p role="alert" className="text-xs text-destructive">{turn.error || "Side question failed."}</p>}
+            {turn.status === "complete" && turn.inject && (
+              turn.injectSent
+                ? <p className="text-xs text-muted-foreground">Sent to agent.</p>
+                : (
+                  <Button type="button" variant="ghost" size="xs" disabled={disabled}
+                    title="Steer the main chat with this advice"
+                    onClick={() => void sendInject(record.id, index)}>
+                    Send to agent
+                  </Button>
+                )
+            )}
           </div>
         ))}
       </div>

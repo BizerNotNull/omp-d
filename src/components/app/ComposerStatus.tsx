@@ -1,15 +1,15 @@
 import { useEffect } from "react";
 import { GitBranch, Target } from "lucide-react";
-import { useAppStore } from "@/lib/omp/store";
+import { useRuntimeStore } from "@/lib/omp/runtime-context";
 import { stripAnsi, stripPrivateUse } from "@/lib/omp/format";
 
 export function ComposerGitStatus({ active }: { active: boolean }) {
-  const cwd = useAppStore((state) => state.cwd);
-  const status = useAppStore((state) => state.status);
-  const busy = useAppStore((state) => state.busy);
-  const git = useAppStore((state) => state.gitStatus);
-  const gitError = useAppStore((state) => state.gitStatusError);
-  const refreshGitStatus = useAppStore((state) => state.refreshGitStatus);
+  const cwd = useRuntimeStore((state) => state.cwd);
+  const status = useRuntimeStore((state) => state.status);
+  const busy = useRuntimeStore((state) => state.busy);
+  const git = useRuntimeStore((state) => state.gitStatus);
+  const gitError = useRuntimeStore((state) => state.gitStatusError);
+  const refreshGitStatus = useRuntimeStore((state) => state.refreshGitStatus);
 
   useEffect(() => {
     if (!active || status !== "ready") return;
@@ -49,8 +49,8 @@ export function ComposerGitStatus({ active }: { active: boolean }) {
 }
 
 export function ComposerStatus() {
-  const session = useAppStore((state) => state.session);
-  const statusMarks = useAppStore((state) => state.statusMarks);
+  const session = useRuntimeStore((state) => state.session);
+  const statusMarks = useRuntimeStore((state) => state.statusMarks);
   const goal = session?.goal?.goal;
   const markEntries = Object.entries(statusMarks)
     .map(([key, value]) => [key, key === "ompd:plan"

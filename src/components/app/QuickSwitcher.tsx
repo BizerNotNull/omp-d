@@ -3,7 +3,7 @@ import { Check, CircleAlert, FolderOpen, LoaderCircle, MessageSquare, Search, Se
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { useAppStore } from "@/lib/omp/store";
+import { openRuntimeBeside, openSessionBeside, openWorkspaceBeside, useAppStore } from "@/lib/omp/store";
 import { useSessionNavigation } from "@/lib/omp/navigation";
 import { cachedWorkspaceSessions, useWorkspaceRegistry, type WorkspaceRef } from "@/lib/omp/workspaces";
 import { buildQuickSwitch, type QuickSession, type QuickWorkspace } from "@/lib/omp/quick-switch";
@@ -13,7 +13,7 @@ type QuickOption =
   | { kind: "workspace"; item: QuickWorkspace }
   | { kind: "session"; item: QuickSession };
 
-export function QuickSwitcher({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function QuickSwitcher({ open, onClose, mode }: { open: boolean; onClose: () => void; mode: "switch" | "beside" }) {
   const records = useWorkspaceRegistry((state) => state.records);
   const openSessions = useAppStore((state) => state.openSessions);
   const activeRuntimeId = useAppStore((state) => state.activeRuntimeId);
@@ -63,16 +63,25 @@ export function QuickSwitcher({ open, onClose }: { open: boolean; onClose: () =>
     listRef.current?.querySelector(`[data-quick-index="${index}"]`)?.scrollIntoView({ block: "nearest" });
   }, [index, open]);
 
-  const activate = (option: QuickOption | undefined) => {
+  const activate = (option: QuickOption | undefined, beside = mode === "beside") => {
     if (!option) return;
     onClose();
     if (option.kind === "workspace") {
       const target = option.item;
+      if (beside) {
+        void openWorkspaceBeside(target.ref);
+        return;
+      }
       if (target.ref.remote) void useAppStore.getState().openRemote(target.ref.remote, target.ref.cwd, target.lastSession);
       else void useSessionNavigation.getState().selectProject(target.ref.cwd);
       return;
     }
     const target = option.item;
+    if (beside) {
+      if (target.runtimeId !== undefined) openRuntimeBeside(target.runtimeId);
+      else if (target.path) void openSessionBeside({ path: target.path, cwd: target.cwd, ...(target.remote ? { remote: target.remote } : {}) });
+      return;
+    }
     const app = useAppStore.getState();
     if (target.runtimeId !== undefined) {
       app.selectRuntime(target.runtimeId);
@@ -114,7 +123,7 @@ export function QuickSwitcher({ open, onClose }: { open: boolean; onClose: () =>
   let workspaceIndex = 0;
   let sessionIndex = 0;
   return <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-    <DialogContent showCloseButton={false} aria-label="Quick switch" className="top-[12%] w-full max-w-[calc(100%-2rem)] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl">
+    <DialogContent showCloseButton={false} aria-label={mode === "beside" ? "Open beside" : "Quick switch"} className="top-[12%] w-full max-w-[calc(100%-2rem)] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl">
       <div className="relative">
         <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input autoFocus role="combobox" aria-label="Search workspaces and sessions" aria-expanded="true" aria-controls={`${id}-list`} aria-autocomplete="list" aria-activedescendant={options[index] ? `${id}-${index}` : undefined}
@@ -125,10 +134,10 @@ export function QuickSwitcher({ open, onClose }: { open: boolean; onClose: () =>
               setIndex((value) => Math.max(0, Math.min(options.length - 1, value + (event.key === "ArrowDown" ? 1 : -1))));
             } else if (event.key === "Enter") {
               event.preventDefault();
-              activate(options[index]);
+              activate(options[index], mode === "beside" || event.altKey);
             }
           }}
-          placeholder="Jump to a workspace or session…" className="h-11 rounded-none border-0 bg-transparent pr-4 pl-10 text-sm shadow-none focus-visible:ring-0" />
+          placeholder={mode === "beside" ? "Open beside: pick a workspace or session…" : "Jump to a workspace or session…"} className="h-11 rounded-none border-0 bg-transparent pr-4 pl-10 text-sm shadow-none focus-visible:ring-0" />
       </div>
       <div ref={listRef} id={`${id}-list`} role="listbox" aria-label="Workspaces and sessions" className="max-h-[60vh] overflow-y-auto overscroll-contain border-t p-1.5">
         {result.workspaces.length > 0 && <>
@@ -140,6 +149,10 @@ export function QuickSwitcher({ open, onClose }: { open: boolean; onClose: () =>
           {result.sessions.map((item) => renderRow({ kind: "session", item }, result.workspaces.length + sessionIndex++))}
         </>}
         {!options.length && <p className="px-2 py-8 text-center text-xs text-muted-foreground">No matching workspaces or sessions.</p>}
+      </div>
+      <div className="flex items-center gap-3 border-t px-3 py-2 text-[10px] text-muted-foreground">
+        <span><kbd className="font-sans">↵</kbd> {mode === "beside" ? "open beside" : "open"}</span>
+        {mode === "switch" && <span><kbd className="font-sans">Alt+↵</kbd> open beside</span>}
       </div>
     </DialogContent>
   </Dialog>;

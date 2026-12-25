@@ -5,6 +5,7 @@ const commands: Array<{ generation: number; command: Record<string, unknown> }> 
 const stopped: number[] = [];
 let generation = 0;
 let acknowledgePrompt: (() => void) | undefined;
+let onCommand: ((entry: { generation: number; command: Record<string, unknown> }) => void) | undefined;
 const launches: Array<{ cwd: string; remote?: { destination: string }; extraArgs?: string[] }> = [];
 const heldStarts = new Map<string, (owner: number) => Promise<void>>();
 let holdHistory: (() => Promise<void>) | undefined;
@@ -69,6 +70,7 @@ mock.module("@tauri-apps/api/core", () => ({
     if (name !== "rpc_send") throw new Error(`Unexpected invoke: ${name}`);
     const { generation: owner, command } = args;
     commands.push(args);
+    onCommand?.(args);
     const respond = (data?: unknown) => frame(owner, { type: "response", id: command.id, command: command.type, success: true, data });
     switch (command.type) {
       case "prompt":
@@ -500,7 +502,7 @@ test("simultaneous SSH starts replay early events only for the returned generati
   }
 });
 
-test("mid-run asides share a topic, isolate steering and return unfinished questions on stop", async () => {
+test("mid-run asides share a topic, isolate steering, and hand unfinished questions to the agent or editor", async () => {
   const get = useAppStore.getState;
   const original = get().activeRuntimeId;
   expect(routesToAside({ ...get(), busy: true, steeringTarget: "aside", draftText: "Check status", draftImages: [] })).toBe(true);
@@ -555,11 +557,31 @@ test("mid-run asides share a topic, isolate steering and return unfinished quest
     await ask("还要多久？");
     send({ type: "btw_record", record: { ...complete, followUps: [{ ...next, question: "还要多久？" }] } });
     get().setDraftText("保留草稿");
+    const steered = Promise.withResolvers<void>();
+    onCommand = (entry) => {
+      if (entry.generation === owner && entry.command.type === "steer" && entry.command.message === "还要多久？") {
+        onCommand = undefined;
+        steered.resolve();
+      }
+    };
     send({ type: "agent_end" });
-    expect(get().draftText).toBe("还要多久？\n\n保留草稿");
+    await steered.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(get().draftText).toBe("保留草稿");
+    expect(commands.some((entry) => entry.generation === owner && entry.command.type === "btw_cancel")).toBe(true);
+    expect(get().aside?.delivery).toBe("sent");
+
+    send({ type: "agent_start" });
+    await ask("停止前的问题");
+    send({ type: "btw_record", record: { ...complete, followUps: [{ ...next, question: "停止前的问题" }] } });
+    get().setDraftText("再次草稿");
+    await get().abort();
+    expect(get().draftText).toBe("停止前的问题\n\n再次草稿");
     expect(get().aside?.delivery).toBe("returned");
-    expect(commands.at(-1)?.command).toMatchObject({ type: "btw_cancel", recordId: "side" });
+    expect(commands.some((entry) => entry.generation === owner && entry.command.type === "abort_and_restore_queue")).toBe(true);
   } finally {
+    onCommand = undefined;
     await runtime.disconnect();
     get().selectRuntime(original);
   }

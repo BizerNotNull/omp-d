@@ -1,9 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, CircleAlert, FolderOpen, FolderPlus, LoaderCircle, Monitor, Pin, Server } from "lucide-react";
+import { Check, ChevronDown, CircleAlert, Columns2, FolderOpen, FolderPlus, LoaderCircle, Monitor, Pin, Server } from "lucide-react";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { SearchInput } from "@/components/ui/search-input";
-import { useAppStore } from "@/lib/omp/store";
+import { openWorkspaceBeside, useAppStore } from "@/lib/omp/store";
 import { sessionPathKey, useSessionNavigation } from "@/lib/omp/navigation";
+import { MAX_STAGE_PANES, useStageStore } from "@/lib/omp/stage";
 import { cn } from "@/lib/utils";
 import {
   matchesWorkspace, machineLabel, useWorkspaceRegistry, workspaceFolder, workspaceKey,
@@ -25,6 +26,7 @@ export function ProjectSelector({ onOpenRemote }: { onOpenRemote: () => void }) 
   const hydrating = useAppStore((state) => state.hydrating);
   const sessionSwitching = useAppStore((state) => state.switching);
   const selectProject = useSessionNavigation((state) => state.selectProject);
+  const panes = useStageStore((state) => state.panes);
   const records = useWorkspaceRegistry((state) => state.records);
   const togglePin = useWorkspaceRegistry((state) => state.togglePin);
   const current = repositoryCwd ?? (remote ? "" : cwd ?? "");
@@ -106,6 +108,13 @@ export function ProjectSelector({ onOpenRemote }: { onOpenRemote: () => void }) 
         {counts && counts.busy > 0 && <LoaderCircle aria-label="Agent running" className="size-3 shrink-0 animate-spin text-emerald-500 motion-reduce:animate-none" />}
         {counts && counts.dialogs > 0 && <CircleAlert aria-label="Needs input" className="size-3 shrink-0 text-amber-500" />}
         {selected && <Check aria-hidden="true" className="size-3.5 shrink-0" />}
+      </button>
+      <button type="button" disabled={panes.length >= MAX_STAGE_PANES || Boolean(switching || switchingWorktree || hydrating || sessionSwitching)}
+        aria-label={`Open workspace ${workspaceFolder(record.cwd)} beside`}
+        title={panes.length >= MAX_STAGE_PANES ? "Close a pane before opening another" : "Open beside (split view)"}
+        onClick={() => { setOpen(false); void openWorkspaceBeside(record.remote ? { cwd: record.cwd, remote: record.remote } : { cwd: record.cwd }); }}
+        className="shrink-0 rounded p-1.5 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+        <Columns2 aria-hidden="true" className="size-3" />
       </button>
       <button type="button" aria-label={`${record.pinned ? "Unpin" : "Pin"} workspace ${workspaceFolder(record.cwd)}`} aria-pressed={record.pinned}
         title={record.pinned ? "Unpin workspace" : "Pin workspace"}

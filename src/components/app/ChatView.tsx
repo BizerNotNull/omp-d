@@ -1,10 +1,11 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ChevronDown } from "lucide-react";
-import { useAppStore } from "@/lib/omp/store";
+import { useRuntimeStore } from "@/lib/omp/runtime-context";
+import { usePacedTranscript } from "@/lib/omp/pending-pacing";
 import { Transcript, TranscriptEmpty } from "./Transcript";
 
 export function ChatView() {
-  const sessionId = useAppStore((state) => state.session?.sessionId);
+  const sessionId = useRuntimeStore((state) => state.session?.sessionId);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const lastScrollTop = useRef(0);
@@ -86,8 +87,8 @@ function ChatTranscript({ viewport, onPrepend }: {
   viewport: RefObject<HTMLDivElement | null>;
   onPrepend: (element: HTMLDivElement) => void;
 }) {
-  const messages = useAppStore((state) => state.messages);
-  const pending = useAppStore((state) => state.pending);
-  const empty = useAppStore((state) => !state.promptEcho && !state.busy && !state.localExecution) && messages.length === 0 && pending.length === 0;
+  const { messages, pending } = usePacedTranscript();
+  const idle = useRuntimeStore((state) => !state.promptEcho && !state.busy && !state.localExecution);
+  const empty = idle && messages.length === 0 && pending.length === 0;
   return empty ? <TranscriptEmpty /> : <Transcript messages={messages} pending={pending} viewport={viewport} onPrepend={onPrepend} />;
 }

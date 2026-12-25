@@ -418,7 +418,7 @@ export default function workspaceExtension(pi) {
       // A command can be the first entry. omp usually creates the file after an assistant reply.
       if (args === "save-execution") await ctx.sessionManager.ensureOnDisk?.();
       ctx.ui.setStatus("ompd:workspace", ctx.sessionManager.getCwd());
-      ctx.ui.setStatus("ompd:steering-target", readSetting(settings, "steeringTarget") ?? "aside");
+      ctx.ui.setStatus("ompd:steering-target", readSetting(settings, "steeringTarget") ?? "steer");
       const interpreter = readSetting(settings, "python", "interpreter")?.trim();
       const python = interpreter || (process.platform === "win32"
         ? Bun.which("python") || Bun.which("py")

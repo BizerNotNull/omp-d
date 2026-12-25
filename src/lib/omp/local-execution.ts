@@ -4,13 +4,14 @@ export interface LocalExecution {
   excludeFromContext: boolean;
 }
 
+const executionPrefixPattern = /^(!!?|\$\$?(?=[ \t\r\n]))/;
 const shellPromptCommand = /^(?:\.{0,2}\/|~\/|(?:cd|sudo|git|bun|npm|pnpm|yarn|node|python\d*|cargo|go|make|docker|kubectl)(?:\s|$))/;
 const shellPromptOperator = /(?:^|\s)(?:&&|\|\||\||2>&1|[<>]{1,2})(?:\s|$)/;
 const ompStatusLine = /^\s*in:\s+\d+\s+out:\s+\d+(?:\s+cache\s+\S+)?\s+t:\s+\S+\s+tok\/s:\s+\S+/m;
 
 export function parseLocalExecution(text: string): LocalExecution | undefined {
   const input = text.trimStart();
-  const prefix = /^(!!?|\$\$?(?=[ \t\r\n]))/.exec(input)?.[0];
+  const prefix = executionPrefixPattern.exec(input)?.[0];
   if (!prefix) return;
   const source = input.slice(prefix.length).trim();
   if (!source) return;
@@ -23,6 +24,21 @@ export function parseLocalExecution(text: string): LocalExecution | undefined {
     if (shellPromptCommand.test(firstLine) || shellPromptOperator.test(firstLine) || ompStatusLine.test(source)) return;
   }
   return { kind, source, excludeFromContext };
+}
+
+export interface LocalExecutionPrefix {
+  from: number;
+  to: number;
+  kind: LocalExecution["kind"];
+  excludeFromContext: boolean;
+}
+
+export function localExecutionPrefix(text: string): LocalExecutionPrefix | undefined {
+  if (!parseLocalExecution(text)) return undefined;
+  const from = text.length - text.trimStart().length;
+  const prefix = executionPrefixPattern.exec(text.slice(from))?.[0];
+  if (!prefix) return undefined;
+  return { from, to: from + prefix.length, kind: prefix[0] === "!" ? "shell" : "python", excludeFromContext: prefix.length === 2 };
 }
 
 const PYTHON_MARKER = "# ompd:python\n";

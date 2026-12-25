@@ -11,6 +11,7 @@ import type {
   AgentMessage,
   AvailableCommand,
   BtwRecord,
+  BtwTurn,
   ExtensionUIRequest,
   ExtensionUIResponse,
   GoalModeState,
@@ -38,8 +39,10 @@ import type {
 } from "./types";
 import { firstLine, imageBlocks, messagePlainText, stripPrivateUse } from "./format";
 import { formatPathReferences } from "./file-reference";
-import { sameHost, useWorkspaceRegistry, workspaceRecord } from "./workspaces";
+import { sameHost, useWorkspaceRegistry, workspaceRecord, type WorkspaceRef } from "./workspaces";
+import { MAX_STAGE_PANES, stageCanAdd, useStageStore } from "./stage";
 import { parseLocalExecution, pythonShellCommand, type LocalExecution } from "./local-execution";
+import { parseBtwShortcut, parseQueueInput } from "./queue-input";
 import type { RetryProgress } from "./transcript";
 
 const LAST_CWD_KEY = "ompd:lastCwd";
@@ -50,7 +53,7 @@ const PREFS_KEY = "ompd:prefs";
 const TUI_ONLY_COMMANDS = [
   "agents", "branch", "cleanse", "clear", "collab", "copy", "delete", "exit", "extensions", "fork", "git",
   "hotkeys", "hub", "join", "leave", "live", "local", "login", "logout", "loop", "omfg",
-  "open", "pause", "plan", "plan-review", "providers", "q", "queue", "quit", "record", "rewind", "setup",
+  "open", "pause", "plan", "plan-review", "providers", "q", "quit", "record", "rewind", "setup",
   "status", "subagents", "tan", "tree", "vibe",
 ];
 
@@ -151,7 +154,7 @@ export interface OpenSession {
 
 type AsideRun = { topic?: string; pending: string[]; active?: string };
 
-interface AppState {
+export interface AppState {
   initialized: boolean;
   activeRuntimeId: number;
   openSessions: OpenSession[];
@@ -234,10 +237,14 @@ interface AppState {
   loadSessions: () => Promise<void>;
   listRemoteSessions: (query: string, cursor?: SessionCursor) => Promise<RemoteSessionPage>;
 
-  prompt: (behavior?: "followUp", command?: "/commit") => Promise<void>;
+  prompt: (mode?: PromptMode, command?: string) => Promise<void>;
   abort: () => Promise<void>;
+  interruptAndSend: () => Promise<void>;
+  sendQueuedNow: () => Promise<void>;
   compact: () => Promise<void>;
   removeQueued: (message: string, queue: "steering" | "followUp") => Promise<void>;
+  promoteQueued: (message: string) => Promise<void>;
+  editQueued: (message: string, queue: "steering" | "followUp") => Promise<void>;
 
   steeringTarget: "steer" | "aside";
   asideRun?: AsideRun;
@@ -261,6 +268,7 @@ interface AppState {
   closeBtw: () => void;
   askBtw: (question: string, recordId?: string) => Promise<boolean>;
   cancelBtw: () => Promise<void>;
+  sendBtwInject: (recordId: string, turn: number) => Promise<void>;
 
   newSession: (targetCwd?: string) => Promise<void>;
   switchSession: (path: string, cwd?: string) => Promise<void>;
@@ -282,13 +290,22 @@ interface AppState {
   handleEvent: (event: OmpClientEvent) => void;
 }
 
-export function routesToAside(state: AppState): boolean {
-  if (!state.busy || state.steeringTarget !== "aside" || state.draftImages.length) return false;
-  const text = state.draftText.trim();
-  if (text.startsWith("/") || (text === "." && (state.session?.continueShortcuts?.includes(".") ?? true))
+export type PromptMode = "steer" | "followUp" | "aside";
+
+function canRouteAside(state: AppState, text: string, hasImages: boolean): boolean {
+  if (!state.busy || hasImages || !text || text.startsWith("/") || parseBtwShortcut(text) !== undefined
+    || parseQueueInput(text) || (text === "." && (state.session?.continueShortcuts?.includes(".") ?? true))
     || parseLocalExecution(text)) return false;
   return !(state.btwStarting || state.btwRunningId) || Boolean(state.aside && !state.aside.delivery
     && (!state.aside.recordId || state.aside.recordId === state.btwRunningId));
+}
+
+export function canAskAside(state: AppState): boolean {
+  return canRouteAside(state, state.draftText.trim(), state.draftImages.length > 0);
+}
+
+export function routesToAside(state: AppState): boolean {
+  return state.steeringTarget === "aside" && canAskAside(state);
 }
 
 function hasAgentCommit(state: AppState): boolean {
@@ -474,12 +491,52 @@ function resetBtw() {
   };
 }
 
+function prependDraft(set: SetState, texts: readonly string[], images: readonly ImageContent[] = []) {
+  const block = texts.filter(Boolean).join("\n\n");
+  if (!block && !images.length) return;
+  set((state) => ({
+    draftText: block ? [block, state.draftText].filter(Boolean).join("\n\n") : state.draftText,
+    draftImages: images.length ? [...images, ...state.draftImages] : state.draftImages,
+    editorToken: state.editorToken + 1,
+  }));
+}
+
 function returnAside(set: SetState, questions: string[]) {
   if (!questions.length) return;
+  prependDraft(set, questions);
   set((state) => ({
-    draftText: [...questions, state.draftText].filter(Boolean).join("\n\n"),
     aside: state.aside && { ...state.aside, delivery: "returned", folded: false, queued: 0 },
   }));
+}
+
+function patchBtwTurn(record: BtwRecord, turn: number, patch: Partial<BtwTurn>): BtwRecord {
+  if (turn === 0) return { ...record, ...patch };
+  const followUps = record.followUps?.slice();
+  const target = followUps?.[turn - 1];
+  if (!followUps || !target) return record;
+  followUps[turn - 1] = { ...target, ...patch };
+  return { ...record, followUps };
+}
+
+function mergeBtwRecord(previous: BtwRecord | undefined, incoming: BtwRecord): BtwRecord {
+  if (!previous || previous.id !== incoming.id) return incoming;
+  return {
+    ...previous,
+    ...incoming,
+    ...(incoming.inject === undefined && previous.inject ? { inject: previous.inject } : {}),
+    ...(previous.injectSent ? { injectSent: true } : {}),
+    ...(incoming.followUps ? {
+      followUps: incoming.followUps.map((turn, index) => {
+        const before = previous.followUps?.[index];
+        return {
+          ...before,
+          ...turn,
+          ...(turn.inject === undefined && before?.inject ? { inject: before.inject } : {}),
+          ...(before?.injectSent ? { injectSent: true } : {}),
+        };
+      }),
+    } : {}),
+  };
 }
 
 async function startAside(run: AsideRun, set: SetState, get: () => AppState) {
@@ -525,16 +582,39 @@ async function finishAside(run: AsideRun, forward: boolean, set: SetState, get: 
   void startAside(run, set, get);
 }
 
-function endAsides(set: SetState, get: () => AppState) {
+async function endAsides(set: SetState, get: () => AppState, outcome: "finished" | "stopped") {
   const run = get().asideRun;
   if (!run) return;
   set({ asideRun: undefined });
   const aside = get().aside;
-  if (run.active || run.pending.length) {
-    if (run.active) void get().cancelBtw();
-    returnAside(set, run.active ? [run.active, ...run.pending] : run.pending);
-  } else if (aside && !aside.delivery) {
-    set({ aside: { ...aside, folded: true } });
+  const pending = run.active ? [run.active, ...run.pending] : run.pending.splice(0);
+  if (run.active) {
+    await get().cancelBtw();
+    set({ btwStarting: false, btwRunningId: undefined });
+  }
+  if (!pending.length) {
+    if (aside && !aside.delivery) set({ aside: { ...aside, folded: true } });
+    return;
+  }
+  if (outcome === "stopped") {
+    returnAside(set, pending);
+    return;
+  }
+  if (aside) set({ aside: { ...aside, delivery: "sending", folded: true } });
+  for (const question of pending) {
+    try {
+      await omp.send({ type: "steer", message: question });
+    } catch (error) {
+      pushToast(set, "error", describeError(error));
+      returnAside(set, [question]);
+      const current = get().aside;
+      if (aside && current?.id === aside.id) set({ aside: { ...current, delivery: "returned" } });
+      return;
+    }
+  }
+  const current = get().aside;
+  if (aside && current?.id === aside.id && current.delivery === "sending") {
+    set({ aside: { ...current, delivery: "sent" } });
   }
 }
 
@@ -1237,12 +1317,38 @@ const runtime = create<AppState>()((set, get) => ({
     }
   },
 
+  sendBtwInject: async (recordId, turn) => {
+    const state = get();
+    if (state.status !== "ready" || state.branching || state.submitting) return;
+    const record = state.btwRecords.find((entry) => entry.id === recordId);
+    const target = record && (turn === 0 ? record : record.followUps?.[turn - 1]);
+    const inject = target?.inject?.trim();
+    if (!record || !target || !inject || target.injectSent) return;
+    set((current) => ({
+      btwRecords: current.btwRecords.map((entry) => entry.id === recordId
+        ? patchBtwTurn(entry, turn, { injectSent: true }) : entry),
+    }));
+    try {
+      await omp.send({ type: "steer", message: inject });
+    } catch (error) {
+      set((current) => ({
+        btwRecords: current.btwRecords.map((entry) => entry.id === recordId
+          ? patchBtwTurn(entry, turn, { injectSent: false }) : entry),
+      }));
+      pushToast(set, "error", describeError(error));
+    }
+  },
+
   prompt: async (behavior, commandOverride) => {
     while (applyingDefaults) await applyingDefaults;
     const state = get();
     const { status, hydrating, branching, submitting, droppedImagesPending, busy, session } = state;
+    const transient = commandOverride !== undefined && commandOverride !== "/commit";
     if (status !== "ready" || hydrating || branching || submitting || state.localExecution
-      || (!commandOverride && droppedImagesPending) || state.statusMarks["ompd:plan-applying"]) return;
+      || (!commandOverride && droppedImagesPending) || state.statusMarks["ompd:plan-applying"]) {
+      if (transient) prependDraft(set, [commandOverride]);
+      return;
+    }
     const draftText = commandOverride ?? state.draftText;
     const draftImages = commandOverride ? [] : state.draftImages;
     const trimmed = draftText.trim();
@@ -1321,9 +1427,10 @@ const runtime = create<AppState>()((set, get) => ({
       pushToast(set, "warning", "Exit plan mode before changing the goal.");
       return;
     }
-    if (/^\/btw(?:\s|$)/.test(trimmed)) {
-      const question = trimmed.slice(4).trim();
-      if (!question) {
+    const btwCommand = /^\/btw(?:\s|$)/.test(trimmed);
+    const btwQuestion = btwCommand ? trimmed.slice(4).trim() : parseBtwShortcut(trimmed);
+    if (btwCommand || btwQuestion !== undefined) {
+      if (!btwQuestion) {
         set({ draftText: "" });
         await openBtwHistory(set, get);
         return;
@@ -1334,18 +1441,63 @@ const runtime = create<AppState>()((set, get) => ({
       }
       const revision = btwRevision;
       set({ draftText: "" });
-      if (!await get().askBtw(question) && revision === btwRevision) {
-        set((state) => !state.draftText ? { draftText } : state);
+      if (!await get().askBtw(btwQuestion) && revision === btwRevision) {
+        set((current) => !current.draftText ? { draftText } : current);
+      }
+      return;
+    }
+    const queueInput = parseQueueInput(trimmed);
+    if (queueInput) {
+      const messages = queueInput.messages.length
+        ? queueInput.messages
+        : draftImages.length ? [""] : [];
+      if (!messages.length) {
+        pushToast(set, "warning", "Usage: /queue <message> (or start a prompt with =>)");
+        return;
+      }
+      const firstImages = draftImages;
+      set({ draftText: "", draftImages: [], submitting: true, busy: true });
+      let sent = 0;
+      let consumedLocally = false;
+      try {
+        for (let index = 0; index < messages.length; index++) {
+          const command: RpcCommand = { type: "prompt", message: messages[index]! };
+          if (index === 0 && firstImages.length) command.images = firstImages;
+          if (busy || index > 0) command.streamingBehavior = "followUp";
+          const response = await omp.send<{ agentInvoked?: boolean }>(command);
+          sent++;
+          if (response.data?.agentInvoked === false) consumedLocally = true;
+        }
+        if (!busy && consumedLocally) {
+          set({ busy: false });
+          await get().refreshAll();
+        }
+      } catch (error) {
+        pushToast(set, "error", describeError(error));
+        const remaining = messages.slice(sent);
+        if (remaining.length) prependDraft(set, remaining, sent === 0 ? firstImages : []);
+        set({ busy });
+      } finally {
+        set({ submitting: false });
       }
       return;
     }
     const goalCommand = /^\/(?:goal|guided-goal)(?:\s|$)/.test(trimmed);
     const resume = trimmed === "." && !draftImages.length && (session?.continueShortcuts?.includes(".") ?? true);
-    if (!behavior && !commandOverride && routesToAside(state)) {
+    const canAside = canRouteAside(state, trimmed, draftImages.length > 0);
+    if (behavior === "aside" && busy && !canAside) {
+      pushToast(set, "warning", state.btwStarting || state.btwRunningId
+        ? "A side question is already running. Cancel it before asking another."
+        : "Asides need a plain text message without image attachments.");
+      if (commandOverride) prependDraft(set, [trimmed]);
+      return;
+    }
+    if ((behavior === "aside" && canAside) || (!behavior && !commandOverride && routesToAside(state))) {
       const run: AsideRun = state.asideRun ?? { pending: [] };
       if (!state.asideRun) set({ asideRun: run });
       run.pending.push(trimmed);
-      set({ draftText: "", ...(run.active && state.aside && { aside: { ...state.aside, queued: run.pending.length } }) });
+      set({ draftText: "", ...(behavior && { draftImages: [] }),
+        ...(run.active && state.aside && { aside: { ...state.aside, queued: run.pending.length } }) });
       await startAside(run, set, get);
       return;
     }
@@ -1423,7 +1575,7 @@ const runtime = create<AppState>()((set, get) => ({
       const command: RpcCommand = { type: "prompt", message: trimmed };
       if (promptEcho) command.id = promptEcho.id;
       if (draftImages.length) command.images = draftImages;
-      if (busy) command.streamingBehavior = behavior ?? "steer";
+      if (busy) command.streamingBehavior = behavior === "followUp" ? "followUp" : "steer";
       if (commandName === "commit") commitAdmission = command;
       const response = await omp.send<{ agentInvoked?: boolean }>(command).catch((error) => {
         set((state) => ({ busy: false, promptEcho: state.promptEcho === promptEcho ? undefined : state.promptEcho }));
@@ -1440,9 +1592,14 @@ const runtime = create<AppState>()((set, get) => ({
       pushToast(set, "error", describeError(error));
     } finally {
       // An acknowledgement belongs to this runtime and must leave any new draft intact.
-      set((state) => !commandOverride && !accepted && !state.draftText && state.draftImages === clearedImages
-        ? { submitting: false, draftText, draftImages }
-        : { submitting: false });
+      if (!accepted && transient) {
+        prependDraft(set, [draftText], draftImages);
+        set({ submitting: false });
+      } else {
+        set((state) => !commandOverride && !accepted && !state.draftText && state.draftImages === clearedImages
+          ? { submitting: false, draftText, draftImages }
+          : { submitting: false });
+      }
     }
   },
 
@@ -1456,12 +1613,58 @@ const runtime = create<AppState>()((set, get) => ({
       }
       return;
     }
+    await endAsides(set, get, "stopped");
     try {
-      endAsides(set, get);
-      await omp.send({ type: "abort" }, { timeoutMs: 30_000 });
+      const response = await omp.send<{
+        steering?: Array<{ text: string; images?: ImageContent[] }>;
+        followUp?: Array<{ text: string; images?: ImageContent[] }>;
+      }>({ type: "abort_and_restore_queue" }, { timeoutMs: 30_000 });
+      const restored = [...(response.data?.steering ?? []), ...(response.data?.followUp ?? [])];
+      if (restored.length) {
+        prependDraft(set, restored.map((item) => item.text), restored.flatMap((item) => item.images ?? []));
+      }
       await get().refreshState();
     } catch (error) {
       pushToast(set, "error", describeError(error));
+    }
+  },
+
+  interruptAndSend: async () => {
+    const state = get();
+    if (state.status !== "ready" || state.hydrating || state.branching || state.submitting
+      || state.localExecution || state.statusMarks["ompd:plan-applying"]) return;
+    const text = state.draftText.trim();
+    const images = state.draftImages;
+    if (!text && !images.length) return;
+    if (!state.busy || parseLocalExecution(state.draftText) || text.startsWith("/")) {
+      await get().prompt();
+      return;
+    }
+    set({ draftText: "", draftImages: [], submitting: true });
+    await endAsides(set, get, "stopped");
+    try {
+      await omp.send({ type: "abort_and_prompt", message: text, ...(images.length && { images }) }, { timeoutMs: 30_000 });
+    } catch (error) {
+      pushToast(set, "error", describeError(error));
+      prependDraft(set, [text], images);
+    } finally {
+      set({ submitting: false });
+    }
+  },
+
+  sendQueuedNow: async () => {
+    const state = get();
+    if (!state.busy || state.branching || state.submitting
+      || (!state.queue.steering.length && !state.queue.followUp.length)) return;
+    set({ submitting: true });
+    await endAsides(set, get, "stopped");
+    try {
+      await omp.send({ type: "abort_and_deliver_queue" }, { timeoutMs: 30_000 });
+      await get().refreshState();
+    } catch (error) {
+      pushToast(set, "error", describeError(error));
+    } finally {
+      set({ submitting: false });
     }
   },
 
@@ -1483,6 +1686,27 @@ const runtime = create<AppState>()((set, get) => ({
   removeQueued: async (message, queue) => {
     try {
       await omp.send({ type: "remove_queued_message", message, queue });
+    } catch (error) {
+      pushToast(set, "error", describeError(error));
+    }
+  },
+
+  promoteQueued: async (message) => {
+    try {
+      const response = await omp.send<{ promoted: boolean }>({ type: "promote_queued_message", message });
+      if (response.data?.promoted === false) pushToast(set, "warning", "That follow-up is no longer queued.");
+    } catch (error) {
+      pushToast(set, "error", describeError(error));
+    }
+  },
+
+  editQueued: async (message, queue) => {
+    try {
+      const response = await omp.send<{ removed: boolean; images?: ImageContent[] }>({
+        type: "remove_queued_message", message, queue,
+      });
+      if (!response.data?.removed) return;
+      prependDraft(set, [message], response.data.images ?? []);
     } catch (error) {
       pushToast(set, "error", describeError(error));
     }
@@ -1591,13 +1815,18 @@ const runtime = create<AppState>()((set, get) => ({
   applyFrame: (frame) => {
     switch (frame.type) {
       case "btw_record": {
-        const record = frame.record as BtwRecord | undefined;
-        if (!record?.id) return;
+        const incoming = frame.record as BtwRecord | undefined;
+        if (!incoming?.id) return;
+        const previous = get().btwRecords.find((entry) => entry.id === incoming.id);
+        let record = mergeBtwRecord(previous, incoming);
+        const inject = typeof frame.inject === "string" ? frame.inject.trim() : "";
+        if (inject) record = patchBtwTurn(record, record.followUps?.length ?? 0, { inject });
         const latest = record.followUps?.at(-1) ?? record;
         const running = latest.status === "running";
         const run = get().asideRun;
         const ownsTurn = run?.active === latest.question && run?.active !== undefined
           && (!run.topic || run.topic === record.id);
+        if (inject && ownsTurn) record = patchBtwTurn(record, record.followUps?.length ?? 0, { injectSent: true });
         if (ownsTurn && running) run.topic = record.id;
         const { session, btwRecords } = get();
         const firstSideQuestion = btwRecords.length === 0;
@@ -1734,7 +1963,7 @@ const runtime = create<AppState>()((set, get) => ({
       case "agent_end": {
         const terminal = frame.isTerminal !== false;
         if (terminal) {
-          endAsides(set, get);
+          void endAsides(set, get, "finished");
           set({ busy: false });
         }
         return;
@@ -2289,7 +2518,7 @@ runtimeDisposers.set(runtime, async () => {
 return runtime;
 }
 
-type RuntimeStore = UseBoundStore<StoreApi<AppState>>;
+export type RuntimeStore = UseBoundStore<StoreApi<AppState>>;
 const runtimes = new Map<number, { store: RuntimeStore; path?: string }>();
 let runtimeSequence = 0;
 let activeRuntime = createRuntimeStore(++runtimeSequence);
@@ -2497,10 +2726,16 @@ function subscribeRuntime(runtime: RuntimeStore) {
 
 subscribeRuntime(activeRuntime);
 
-function selectRuntime(id: number, added = false) {
+function selectRuntime(id: number, added = false, placement: "replace" | "beside" = "replace") {
   const entry = runtimes.get(id);
   if (!entry) return;
   const previous = activeRuntime.getState();
+  const stage = useStageStore.getState();
+  if (placement === "beside") {
+    if (!stage.showBeside(previous.activeRuntimeId, id)) stage.replaceActive(previous.activeRuntimeId, id);
+  } else {
+    stage.replaceActive(previous.activeRuntimeId, id);
+  }
   activeRuntime = entry.store;
   const state = entry.store.getState();
   if (previous.remote && state.remote && !added) {
@@ -2559,9 +2794,10 @@ function readLastRemote(): { remote: RemoteHost; cwd: string; path?: string } | 
 function reclaimableRuntime(cwd: string, preferences: Preferences) {
   const key = startupKey(cwd, preferences);
   const activeId = activeRuntime.getState().activeRuntimeId;
+  const panes = useStageStore.getState().panes;
   let activeCandidate: { id: number; store: RuntimeStore } | undefined;
   for (const [id, entry] of runtimes) {
-    if (spareRuntime?.store === entry.store) continue;
+    if (spareRuntime?.store === entry.store || panes.includes(id)) continue;
     const state = entry.store.getState();
     if (state.remote || !state.cwd || startupKey(state.cwd, state.preferences) !== key) continue;
     if (!runtimeReclaimers.get(entry.store)?.()) continue;
@@ -2581,8 +2817,8 @@ function findEmptyRuntime(cwd: string, remote?: RemoteHost) {
   }
 }
 
-async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "draftText" | "draftImages">, remote?: RemoteHost) {
-  if (!path) {
+async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "draftText" | "draftImages">, remote?: RemoteHost, placement: "replace" | "beside" = "replace") {
+  if (!path && placement === "replace") {
     // An untouched composer is reused instead of spawning a second untracked runtime.
     const empty = findEmptyRuntime(cwd, remote);
     if (empty) {
@@ -2591,7 +2827,7 @@ async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "d
       return empty.store;
     }
   }
-  if (!remote && !path && !activeRuntime.getState().remote && !activeRuntime.getState().cwd && activeRuntime.getState().status === "idle") {
+  if (placement === "replace" && !remote && !path && !activeRuntime.getState().remote && !activeRuntime.getState().cwd && activeRuntime.getState().status === "idle") {
     const store = activeRuntime;
     if (draft) store.setState(draft);
     await store.getState().connect(cwd);
@@ -2601,7 +2837,7 @@ async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "d
   // A clean idle local client can load another session in place via switch_session.
   // Sessions with live work, unsent drafts, dialogs, queues or extension state are
   // never reclaimed, so leaving them keeps background execution intact.
-  if (path && !remote && !draft) {
+  if (placement === "replace" && path && !remote && !draft) {
     const reusable = reclaimableRuntime(cwd, preferences);
     if (reusable) {
       runtimes.get(reusable.id)!.path = path;
@@ -2632,10 +2868,10 @@ async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "d
   subscribeRuntime(store);
   if (spare && path) {
     const restoring = store.getState().connect(cwd, undefined, path, !remote ? recallTranscript(path) : undefined);
-    selectRuntime(id, true);
+    selectRuntime(id, true, placement);
     await restoring;
   } else {
-    selectRuntime(id, true);
+    selectRuntime(id, true, placement);
     if (!spare) await store.getState().connect(cwd);
     else if (!spare.ready) await spare.connecting;
   }
@@ -2643,6 +2879,80 @@ async function openRuntime(cwd: string, path?: string, draft?: Pick<AppState, "d
   return store;
 }
 
+
+export function runtimeStore(id: number): RuntimeStore | undefined {
+  return runtimes.get(id)?.store;
+}
+
+export function runtimeTitle(state: AppState): string {
+  return displayTitle(state);
+}
+
+const FULL_STAGE_NOTICE = `Split view holds up to ${MAX_STAGE_PANES} panes. Close one before opening another.`;
+
+export function openRuntimeBeside(id: number): boolean {
+  const entry = runtimes.get(id);
+  if (!entry) return false;
+  const panes = useStageStore.getState().panes;
+  if (!panes.includes(id) && !stageCanAdd(panes)) {
+    activeRuntime.getState().notify("info", FULL_STAGE_NOTICE);
+    return false;
+  }
+  if (id === activeRuntime.getState().activeRuntimeId && panes.length === 0) return false;
+  selectRuntime(id, false, "beside");
+  return true;
+}
+
+export function closeStagePane(id: number) {
+  const panes = useStageStore.getState().panes;
+  if (!panes.includes(id)) return;
+  const index = panes.indexOf(id);
+  const remaining = panes.filter((pane) => pane !== id);
+  useStageStore.getState().drop(id);
+  if (activeRuntime.getState().activeRuntimeId !== id) return;
+  const next = remaining[Math.min(index, remaining.length - 1)];
+  if (next !== undefined) selectRuntime(next);
+}
+
+export interface StageSessionTarget {
+  path?: string;
+  cwd?: string;
+  remote?: RemoteHost;
+}
+
+export async function openSessionBeside(target: StageSessionTarget): Promise<void> {
+  const existing = target.path ? findRuntimeBySession(target.path, target.remote) : undefined;
+  if (existing) {
+    openRuntimeBeside(existing.store.getState().activeRuntimeId);
+    return;
+  }
+  if (!stageCanAdd(useStageStore.getState().panes)) {
+    activeRuntime.getState().notify("info", FULL_STAGE_NOTICE);
+    return;
+  }
+  const current = activeRuntime.getState();
+  const cwd = target.cwd ?? (sameHost(current.remote, target.remote) ? current.cwd : undefined);
+  if (!cwd) return;
+  await openRuntime(cwd, target.path, undefined, target.remote, "beside");
+}
+
+export async function openWorkspaceBeside(ref: WorkspaceRef): Promise<void> {
+  const record = workspaceRecord(ref);
+  const path = record?.lastSession;
+  if (path) {
+    const existing = findRuntimeBySession(path, ref.remote);
+    const id = existing?.store.getState().activeRuntimeId;
+    if (id !== undefined && id !== activeRuntime.getState().activeRuntimeId) {
+      openRuntimeBeside(id);
+      return;
+    }
+    if (!existing) {
+      await openSessionBeside({ cwd: ref.cwd, remote: ref.remote, path });
+      return;
+    }
+  }
+  await openSessionBeside({ cwd: ref.cwd, remote: ref.remote });
+}
 
 /* --------------------------------------------------------------- utilities */
 

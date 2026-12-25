@@ -11,6 +11,7 @@ mod rpc_frame;
 mod sessions;
 mod settings;
 mod ssh;
+mod stats;
 mod config_file;
 mod model_providers;
 mod system_prompt;
@@ -60,6 +61,16 @@ async fn model_roles(options: StartOptions) -> Result<std::collections::BTreeMap
 #[tauri::command]
 async fn plan_usage(options: StartOptions) -> Result<serde_json::Value, String> {
     catalog::plan_usage(options).await
+}
+
+#[tauri::command]
+async fn start_stats_server(
+    state: State<'_, stats::StatsState>,
+    options: StartOptions,
+    port: u16,
+    host: String,
+) -> Result<stats::ServerInfo, String> {
+    stats::start(&state, options, port, host).await
 }
 
 #[tauri::command]
@@ -229,6 +240,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AgentState::default())
         .manage(auth::AuthState::default())
+        .manage(stats::StatsState::default())
         .manage(terminal::TerminalState::default())
         .manage(file_drop::DroppedFiles::default())
         .on_window_event(|window, event| {
@@ -253,6 +265,7 @@ pub fn run() {
                 model_catalog,
                 model_roles,
                 plan_usage,
+                start_stats_server,
                 native_settings,
                 model_providers::read_model_providers,
                 model_providers::write_model_providers,
@@ -298,6 +311,8 @@ pub fn run() {
                 agent::stop_all(state.inner()).await;
                 let auth_state = app_handle.state::<auth::AuthState>();
                 let _ = auth::stop(auth_state.inner(), None).await;
+                let stats_state = app_handle.state::<stats::StatsState>();
+                stats::shutdown(stats_state.inner()).await;
             });
             app_handle.state::<diagnostics::Diagnostics>().shutdown();
         }

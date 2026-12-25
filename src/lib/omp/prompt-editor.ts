@@ -4,6 +4,7 @@ import { keymap } from "prosemirror-keymap";
 import { Schema, type Fragment, type Node, type ResolvedPos } from "prosemirror-model";
 import { EditorState, Plugin, TextSelection, type Command } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
+import { localExecutionPrefix } from "./local-execution";
 import { magicKeywordGradients, magicKeywordRanges } from "./magic-keywords";
 import { skillReferenceRanges } from "./skill-references";
 
@@ -111,11 +112,20 @@ function skillNormalization(composing: () => boolean) {
 
 function editorDecorations({ doc, selection }: EditorState) {
   const decorations: Decoration[] = [];
-  const keywords = magicKeywordRanges(promptTextBetween(doc));
+  const text = promptTextBetween(doc);
+  const execution = localExecutionPrefix(text);
+  const keywords = magicKeywordRanges(text);
   let raw = 0;
   let index = 0;
   doc.forEach((line, pos) => {
     const end = raw + line.textContent.length;
+    if (execution && execution.from >= raw && execution.from < end) {
+      const start = linePosition(line, execution.from - raw, 1);
+      const finish = linePosition(line, Math.min(end, execution.to) - raw, -1);
+      if (start < finish) decorations.push(Decoration.inline(pos + 1 + start, pos + 1 + finish, {
+        class: "exec-prefix", "data-kind": execution.kind,
+      }));
+    }
     while (index < keywords.length && keywords[index].from < end) {
       const { from, to, word } = keywords[index++];
       const start = linePosition(line, from - raw, 1);

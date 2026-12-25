@@ -38,7 +38,7 @@ import type {
 } from "./types";
 import { firstLine, imageBlocks, messagePlainText, stripPrivateUse } from "./format";
 import { formatPathReferences } from "./file-reference";
-import { rememberRecentRemote } from "./recent-remote";
+import { sameHost, useWorkspaceRegistry, workspaceRecord } from "./workspaces";
 import { parseLocalExecution, pythonShellCommand, type LocalExecution } from "./local-execution";
 import type { RetryProgress } from "./transcript";
 
@@ -217,7 +217,7 @@ interface AppState {
 
   bootstrap: () => Promise<void>;
   connect: (cwd: string, prefs?: Partial<Preferences>) => Promise<void>;
-  openRemote: (remote: RemoteHost, cwd: string) => Promise<void>;
+  openRemote: (remote: RemoteHost, cwd: string, sessionPath?: string) => Promise<void>;
   restart: () => Promise<void>;
   disconnect: () => Promise<void>;
   updatePreferences: (partial: Partial<Preferences>) => void;
@@ -548,7 +548,24 @@ const runtime = create<AppState>()((set, get) => ({
   openSessions: [],
   selectRuntime,
   remote,
-  openRemote: async (host, cwd) => { await openRuntime(cwd, undefined, undefined, host); },
+  openRemote: async (host, cwd, sessionPath) => {
+    useWorkspaceRegistry.getState().touch({ cwd, remote: host });
+    if (sessionPath) {
+      const existing = findRuntimeBySession(sessionPath, host);
+      if (existing) {
+        selectRuntime(existing.store.getState().activeRuntimeId);
+        return;
+      }
+      await openRuntime(cwd, sessionPath, undefined, host);
+      return;
+    }
+    const existing = findWorkspaceRuntime(host, cwd);
+    if (existing) {
+      selectRuntime(existing.store.getState().activeRuntimeId);
+      return;
+    }
+    await openRuntime(cwd, workspaceRecord({ cwd, remote: host })?.lastSession, undefined, host);
+  },
   draftText: "",
   draftImages: [],
   submitting: false,
@@ -730,11 +747,17 @@ const runtime = create<AppState>()((set, get) => ({
         const restoreStarted = performance.now();
         const target = remote && !initialSessionPath.startsWith("/")
           ? { sessionId: initialSessionPath } : { sessionPath: initialSessionPath };
-        const response = await omp.send<{ cancelled: boolean }>({ type: "switch_session", ...target });
-        if (ticket !== connectTicket) return;
-        if (response.data?.cancelled) throw new Error("Session switch was cancelled.");
+        let restored = false;
+        try {
+          const response = await omp.send<{ cancelled: boolean }>({ type: "switch_session", ...target });
+          if (ticket !== connectTicket) return;
+          restored = !response.data?.cancelled;
+        } catch {
+          if (ticket !== connectTicket) return;
+        }
         initialSessionPath = undefined;
-        recordPhase("restore", restoreStarted);
+        if (restored) recordPhase("restore", restoreStarted);
+        else pushNotice(set, "warning", "The previous session is unavailable; starting a fresh conversation.");
       }
       set({ status: "ready" });
       const hydrateStarted = performance.now();
@@ -2322,7 +2345,9 @@ function persistActiveRuntime(active: AppState) {
     if (active.cwd && active.status === "ready" && !active.hydrating) {
       const path = hasSessionActivity(active) ? active.session?.sessionFile : undefined;
       localStorage.setItem(LAST_REMOTE_KEY, JSON.stringify({ cwd: active.cwd, remote: active.remote, path }));
-      rememberRecentRemote(active.cwd, active.remote);
+      const ref = { cwd: active.cwd, remote: active.remote };
+      useWorkspaceRegistry.getState().ensure(ref);
+      useWorkspaceRegistry.getState().rememberSession(ref, path);
     }
     return;
   }
@@ -2389,8 +2414,20 @@ function selectRuntime(id: number, added = false) {
   if (state.status === "ready" && !navigation.switchingProject && !navigation.switchingWorktree && !navigation.sessionsLoading) void state.loadSessions();
 }
 
-function sameHost(left?: RemoteHost, right?: RemoteHost): boolean {
-  return left?.destination === right?.destination && left?.binary === right?.binary;
+function findWorkspaceRuntime(remote: RemoteHost, cwd: string) {
+  const record = workspaceRecord({ cwd, remote });
+  const candidates = [...runtimes.values()].filter(({ store }) => {
+    const state = store.getState();
+    return sameHost(state.remote, remote) && state.cwd === cwd
+      && (state.status === "starting" || state.status === "ready" || state.status === "idle");
+  });
+  if (record?.lastSession) {
+    const exact = candidates.find(({ store }) => store.getState().session?.sessionFile === record.lastSession);
+    if (exact) return exact;
+  }
+  const active = candidates.find(({ store }) => hasSessionActivity(store.getState()));
+  if (active) return active;
+  return record?.lastSession ? undefined : candidates.find(({ store }) => !hasSessionActivity(store.getState()));
 }
 
 function findRuntimeBySession(path: string, remote?: RemoteHost) {

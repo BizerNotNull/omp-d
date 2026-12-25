@@ -20,6 +20,7 @@ import { ModelPicker } from "./ModelPicker";
 import { ProviderLogin } from "./ProviderLogin";
 import { SettingsPage } from "./SettingsPage";
 import { RemoteWorkspaceDialog } from "./RemoteWorkspaceDialog";
+import { QuickSwitcher } from "./QuickSwitcher";
 import { catalogCacheKey, invalidateCatalog, splitExtraArgs } from "@/lib/omp/model-catalog";
 import { usePlanUsage } from "@/lib/omp/plan-usage";
 import { canCommitSession, useAppStore } from "@/lib/omp/store";
@@ -76,6 +77,7 @@ export function AppShell() {
   const theme = useAppStore((state) => state.preferences.theme);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [remoteDialog, setRemoteDialog] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
   const sessionSearchRef = useRef<HTMLInputElement>(null);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [loginProvider, setLoginProvider] = useState<string>();
@@ -203,6 +205,9 @@ export function AppShell() {
       if ((event.metaKey || event.ctrlKey) && event.key === ",") {
         event.preventDefault();
         openSettings();
+      } else if (!settingsOpen && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !event.altKey && !event.isComposing) {
+        event.preventDefault();
+        setSwitcherOpen((value) => !value);
       } else if (!settingsOpen && (event.ctrlKey || event.metaKey) && event.code === "Backquote" && !event.altKey) {
         event.preventDefault();
         toggleTerminal();
@@ -278,6 +283,10 @@ export function AppShell() {
           onOpenSettings={openSettings}
           actions={cwd && !modelsOpen && !conversationLoading && (
             <>
+            <Button variant="ghost" size="icon-sm" className="size-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
+              onClick={() => setSwitcherOpen(true)} aria-label="Quick switch" aria-keyshortcuts="Control+K Meta+K" title="Quick switch (Ctrl+K)">
+              <svg aria-hidden="true" viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M3 5h14M3 10h14M3 15h8" /></svg>
+            </Button>
             {files.context && <Button variant="ghost" size="icon-sm" className={cn("size-7 shrink-0 rounded-md text-muted-foreground", files.open && !files.collapsed && "bg-muted text-foreground")}
               onClick={files.toggle} aria-label="Remote files" aria-pressed={files.open && !files.collapsed} title="Remote files">
               <FolderOpen aria-hidden="true" className="size-4" />
@@ -338,6 +347,7 @@ export function AppShell() {
         cwd={action.cwd} request={action.request} onClose={() => setGitAction(undefined)}
         onSubmit={(operation) => { void runGitAction(action, operation); }} />}
       {remoteDialog && <RemoteWorkspaceDialog onClose={() => setRemoteDialog(false)} />}
+      <QuickSwitcher open={switcherOpen && !settingsOpen} onClose={() => setSwitcherOpen(false)} />
       <Toasts />
     </TooltipProvider>
   );

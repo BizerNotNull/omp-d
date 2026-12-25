@@ -3,5 +3,6 @@
 ## Unreleased
 
 ### Added
-- Added aside conversations while the agent runs, folded answers, queued follow-ups, and actionable request forwarding
-- Added searchable provider and model settings with bulk entry, multi-model editing, duplication, overrides, pricing, and compatibility options
+- Added a machine-grouped, pinnable workspace selector and Ctrl+K quick switch for workspaces and sessions across machines
+- Added cached remote session history, cross-workspace open-session visibility, and restoration of the last session with live runtime reuse
+- Enabled Unix SSH channels to share private OpenSSH control connections while keeping Windows connections independent

@@ -43,7 +43,7 @@ Object.defineProperty(globalThis, "localStorage", {
 Object.assign(globalThis, { document: { title: "" }, window: { setTimeout: () => 0, clearTimeout: () => {} } });
 // Import after installing transport mocks and globals required at module initialization.
 const { useAppStore: store } = await import("../src/lib/omp/store");
-const { useSessionNavigation: navigation } = await import("../src/lib/omp/navigation");
+const { useSessionNavigation: navigation, clearSessionListingCache } = await import("../src/lib/omp/navigation");
 const oldListing: SessionListing = {
   repositoryCwd: "A",
   directories: [{ cwd: "A", isWorktree: false }],
@@ -63,6 +63,7 @@ beforeEach(async () => {
   store.getState().selectRuntime(store.getInitialState().activeRuntimeId);
   await store.getState().disconnect();
   navigation.setState({ ...navigation.getInitialState(), repositoryCwd: "A", sessionListing: oldListing }, true);
+  clearSessionListingCache();
   for (const toast of store.getState().notifications) store.getState().dismissToast(toast.id);
   store.getState().setDraftText("");
   store.getState().setDraftImages([]);

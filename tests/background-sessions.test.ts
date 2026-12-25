@@ -12,6 +12,7 @@ const remoteOwners = new Map<number, string>();
 const emptyOwners = new Set<number>();
 let finishImageDrop: ((images: ({ mimeType: string; data: string } | null)[]) => void) | undefined;
 const restoredPaths = new Map<number, string>();
+const cancelRestores = new Set<string>();
 const modelSettings = new Map<number, { model: { provider: string; id: string }; thinkingLevel: string }>();
 const storage = new Map<string, string>([["ompd:lastCwd", "D:/project"]]);
 Object.assign(globalThis, {
@@ -98,6 +99,10 @@ mock.module("@tauri-apps/api/core", () => ({
         }
         break;
       case "switch_session":
+        if (cancelRestores.has(remoteOwners.get(owner) ?? "")) {
+          respond({ cancelled: true });
+          return;
+        }
         restoredPaths.set(owner, String(command.sessionPath ?? `/sessions/${command.sessionId}.jsonl`));
         respond({ cancelled: false });
         return;
@@ -556,6 +561,58 @@ test("mid-run asides share a topic, isolate steering and return unfinished quest
     expect(commands.at(-1)?.command).toMatchObject({ type: "btw_cancel", recordId: "side" });
   } finally {
     await runtime.disconnect();
+    get().selectRuntime(original);
+  }
+});
+
+test("returning to an open SSH workspace reuses its runtime and restores its saved session", async () => {
+  const get = useAppStore.getState;
+  const original = get().activeRuntimeId;
+  const destination = "reuse-workspace";
+  try {
+    await get().openRemote({ destination }, "/work");
+    const first = get();
+    await first.switchSession("/sessions/first.jsonl");
+    const sessionRuntime = get();
+    const sessionOwner = sessionRuntime.startInfo!.generation;
+    expect(get().session?.sessionFile).toBe("/sessions/first.jsonl");
+    const launchesBefore = launches.length;
+
+    get().selectRuntime(original);
+    expect(get().activeRuntimeId).toBe(original);
+    await get().openRemote({ destination }, "/work");
+
+    expect(launches).toHaveLength(launchesBefore);
+    expect(get().activeRuntimeId).toBe(sessionRuntime.activeRuntimeId);
+    expect(get().startInfo?.generation).toBe(sessionOwner);
+    expect(get().session?.sessionFile).toBe("/sessions/first.jsonl");
+    expect(get().session?.sessionName).toBe(`Session ${sessionOwner}`);
+  } finally {
+    for (const entry of get().openSessions.filter((session) => session.remote?.destination === destination)) {
+      get().selectRuntime(entry.id);
+      await get().disconnect();
+    }
+    get().selectRuntime(original);
+  }
+});
+
+test("an unavailable saved session falls back to a fresh conversation with a notice", async () => {
+  const get = useAppStore.getState;
+  const original = get().activeRuntimeId;
+  const destination = "stale-session";
+  cancelRestores.add(destination);
+  try {
+    await get().openRemote({ destination }, "/work", "/sessions/missing.jsonl");
+    const state = get();
+    expect(state.status).toBe("ready");
+    expect(state.session?.sessionFile).toBe(`/sessions/${state.startInfo!.generation}.jsonl`);
+    expect(state.notices.some((notice) => notice.message.includes("previous session is unavailable"))).toBe(true);
+  } finally {
+    cancelRestores.delete(destination);
+    for (const entry of get().openSessions.filter((session) => session.remote?.destination === destination)) {
+      get().selectRuntime(entry.id);
+      await get().disconnect();
+    }
     get().selectRuntime(original);
   }
 });

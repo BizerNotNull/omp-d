@@ -1,24 +1,14 @@
 import { invoke } from "@/lib/diagnostics";
 import { create } from "zustand";
 import type { SessionListing, SessionSummary } from "./types";
+import { normalizePinKey, sessionPathKey, useWorkspaceRegistry } from "./workspaces";
 
-/** Windows paths are case insensitive; Unix paths are not. */
-export function sessionPathKey(path: string | undefined): string {
-  if (!path) return "";
-  let normalized = path.replace(/\\/g, "/");
-  // omp can report verbatim Windows paths; native listings use ordinary paths.
-  if (normalized.startsWith("//?/")) {
-    const unprefixed = normalized.slice(4);
-    if (/^[a-z]:\//i.test(unprefixed)) normalized = unprefixed;
-    else if (/^unc\//i.test(unprefixed)) normalized = `//${unprefixed.slice(4)}`;
-  }
-  normalized = normalized.replace(/\/+$/, "") || "/";
-  return /^[a-z]:/i.test(normalized) || normalized.startsWith("//") ? normalized.toLowerCase() : normalized;
-}
+export { sessionPathKey } from "./workspaces";
 
 interface NavigationPreferences {
   worktreeScope: string;
   query: string;
+  queryByProject: Record<string, string>;
   pinnedSessions: string[];
   pinnedWorktrees: string[];
   recentWorktrees: string[];
@@ -50,7 +40,7 @@ export interface SessionNavigationState extends NavigationPreferences {
 
 const STORAGE_KEY = "ompd:sessionNavigation";
 const defaults: NavigationPreferences = {
-  worktreeScope: "all", query: "", pinnedSessions: [], pinnedWorktrees: [],
+  worktreeScope: "all", query: "", queryByProject: {}, pinnedSessions: [], pinnedWorktrees: [],
   recentWorktrees: [], recentProjects: [], lastWorktreeByProject: {}, lastSessionByWorktree: {}, scrollPositionByScope: {},
 };
 function preferences(): NavigationPreferences {
@@ -64,6 +54,7 @@ function preferences(): NavigationPreferences {
     return {
       worktreeScope: typeof saved.worktreeScope === "string" ? saved.worktreeScope : "all",
       query: typeof saved.query === "string" ? saved.query : "",
+      queryByProject: record<string>(saved.queryByProject, "string"),
       pinnedSessions: strings(saved.pinnedSessions), pinnedWorktrees: strings(saved.pinnedWorktrees),
       recentWorktrees: strings(saved.recentWorktrees),
       recentProjects: strings(saved.recentProjects),
@@ -86,6 +77,11 @@ export function configureSessionNavigation(actions: NonNullable<typeof runtimeAc
 
 const pages = new Map<string, SessionListing>();
 const requests = new Map<string, number>();
+/** Test seam: clears cached pages and in-flight request tokens between isolated runs. */
+export function clearSessionListingCache(): void {
+  pages.clear();
+  requests.clear();
+}
 let selectionRequest = 0;
 let searchTimer: number | undefined;
 function cacheKey(state: SessionNavigationState): string {
@@ -95,6 +91,11 @@ function toggle(paths: string[], path: string): string[] {
   const key = sessionPathKey(path);
   return paths.some((entry) => sessionPathKey(entry) === key)
     ? paths.filter((entry) => sessionPathKey(entry) !== key) : [...paths, path];
+}
+function toggleSessionPin(paths: string[], path: string): string[] {
+  const key = normalizePinKey(path);
+  return paths.some((entry) => normalizePinKey(entry) === key)
+    ? paths.filter((entry) => normalizePinKey(entry) !== key) : [...paths, key];
 }
 function sorted(sessions: SessionSummary[]): SessionSummary[] {
   return sessions.sort((a, b) => b.modifiedMs - a.modifiedMs || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -107,13 +108,15 @@ function activateFilters(patch: Partial<NavigationPreferences & Pick<SessionNavi
   const key = cacheKey(state);
   const metadata = sessionPathKey(previous.sessionListing?.repositoryCwd) === sessionPathKey(state.repositoryCwd)
     ? previous.sessionListing : undefined;
+  const cached = state.repositoryCwd ? pages.get(key) : undefined;
   // A response for these filters may still be in flight when the user returns to them.
   requests.set(key, (requests.get(key) ?? 0) + 1);
   useSessionNavigation.setState({
     ...patch,
-    sessionListing: metadata ? { ...metadata, sessions: [], nextCursor: null } : undefined,
+    // Return to cached rows immediately; the refresh replaces them in place.
+    sessionListing: cached ?? (metadata ? { ...metadata, sessions: [], nextCursor: null } : undefined),
     sessionsLoading: Boolean(state.repositoryCwd),
-    replacingSessions: Boolean(state.repositoryCwd),
+    replacingSessions: !cached && Boolean(state.repositoryCwd),
     loadingMore: false,
     error: undefined,
   });
@@ -174,7 +177,9 @@ async function fetchPage(more: boolean): Promise<void> {
         sessionsLoading: false, replacingSessions: false, loadingMore: false,
         recentProjects: [result.repositoryCwd, ...current.recentProjects.filter((cwd) => sessionPathKey(cwd) !== root && !directories.has(sessionPathKey(cwd)))].slice(0, 30),
         lastWorktreeByProject: { ...current.lastWorktreeByProject, [root]: lastCwd },
+        queryByProject: { ...current.queryByProject, [root]: current.query },
       });
+      useWorkspaceRegistry.getState().ensure({ cwd: result.repositoryCwd });
     }
   } catch (error) {
     if (requests.get(key) === request && cacheKey(useSessionNavigation.getState()) === key) {
@@ -189,8 +194,14 @@ async function fetchPage(more: boolean): Promise<void> {
 export const useSessionNavigation = create<SessionNavigationState>()((set, get) => ({
   ...preferences(), sessionsLoading: false, replacingSessions: false, loadingMore: false,
   setWorktreeScope: (worktreeScope) => { ++selectionRequest; activateFilters({ worktreeScope }); },
-  setQuery: (query) => { if (query !== get().query) activateFilters({ query }); },
-  toggleSessionPin: (path) => set({ pinnedSessions: toggle(get().pinnedSessions, path) }),
+  setQuery: (query) => {
+    if (query === get().query) return;
+    const current = get();
+    const root = current.repositoryCwd ? sessionPathKey(current.repositoryCwd) : undefined;
+    if (root) set({ queryByProject: { ...current.queryByProject, [root]: query } });
+    activateFilters({ query });
+  },
+  toggleSessionPin: (path) => set({ pinnedSessions: toggleSessionPin(get().pinnedSessions, path) }),
   toggleWorktreePin: (cwd) => set({ pinnedWorktrees: toggle(get().pinnedWorktrees, cwd) }),
   rememberScroll: (key, offset) => set({ scrollPositionByScope: { ...get().scrollPositionByScope, [key]: offset } }),
   loadMore: () => fetchPage(true),
@@ -204,9 +215,16 @@ export const useSessionNavigation = create<SessionNavigationState>()((set, get) 
       const listing = await invoke<SessionListing>("list_sessions", { cwd, limit: 0 });
       if (request !== selectionRequest) return;
       const root = listing.repositoryCwd;
-      const remembered = get().lastWorktreeByProject[sessionPathKey(root)];
-      const target = listing.directories.find((item) => sessionPathKey(item.cwd) === sessionPathKey(remembered))?.cwd ?? cwd;
-      set({ repositoryCwd: root, sessionListing: listing, query: "" });
+      const rootKey = sessionPathKey(root);
+      const previous = get();
+      const previousRoot = previous.repositoryCwd ? sessionPathKey(previous.repositoryCwd) : undefined;
+      const queryByProject = { ...previous.queryByProject };
+      if (previousRoot) queryByProject[previousRoot] = previous.query;
+      const query = queryByProject[rootKey] ?? "";
+      const remembered = previous.lastWorktreeByProject[rootKey];
+      const target = listing.directories.find((item) => sessionPathKey(item.cwd) === sessionPathKey(remembered ?? cwd))?.cwd ?? cwd;
+      set({ repositoryCwd: root, sessionListing: listing, query, queryByProject });
+      useWorkspaceRegistry.getState().touch({ cwd: root });
       await get().selectWorktree(target);
     } catch (error) {
       set({ error: error instanceof Error ? error.message : String(error) });
@@ -247,8 +265,8 @@ export const useSessionNavigation = create<SessionNavigationState>()((set, get) 
 
 let serializedPreferences = "";
 useSessionNavigation.subscribe((state) => {
-  const { worktreeScope, query, pinnedSessions, pinnedWorktrees, recentWorktrees, recentProjects, lastWorktreeByProject, lastSessionByWorktree, scrollPositionByScope } = state;
-  const serialized = JSON.stringify({ worktreeScope, query, pinnedSessions, pinnedWorktrees, recentWorktrees, recentProjects, lastWorktreeByProject, lastSessionByWorktree, scrollPositionByScope });
+  const { worktreeScope, query, queryByProject, pinnedSessions, pinnedWorktrees, recentWorktrees, recentProjects, lastWorktreeByProject, lastSessionByWorktree, scrollPositionByScope } = state;
+  const serialized = JSON.stringify({ worktreeScope, query, queryByProject, pinnedSessions, pinnedWorktrees, recentWorktrees, recentProjects, lastWorktreeByProject, lastSessionByWorktree, scrollPositionByScope });
   if (serialized === serializedPreferences) return;
   serializedPreferences = serialized;
   try { localStorage.setItem(STORAGE_KEY, serialized); } catch { /* Navigation remains available when storage is full. */ }
@@ -269,10 +287,17 @@ export function rememberActiveSession(cwd: string, path?: string) {
     ? state.recentWorktrees : [cwd, ...state.recentWorktrees.filter((entry) => sessionPathKey(entry) !== key)].slice(0, 30);
   const lastSessionByWorktree = path && state.lastSessionByWorktree[key] !== path
     ? { ...state.lastSessionByWorktree, [key]: path } : state.lastSessionByWorktree;
+  if (path && repositoryCwd) useWorkspaceRegistry.getState().rememberSession({ cwd: repositoryCwd }, path);
   if (changedProject || recentWorktrees !== state.recentWorktrees || lastSessionByWorktree !== state.lastSessionByWorktree) {
     const patch = { repositoryCwd, recentWorktrees, lastSessionByWorktree,
       lastWorktreeByProject: repositoryCwd ? { ...state.lastWorktreeByProject, [sessionPathKey(repositoryCwd)]: cwd } : state.lastWorktreeByProject };
-    if (changedProject) activateFilters({ ...patch, worktreeScope: "all" });
-    else useSessionNavigation.setState(patch);
+    if (changedProject) {
+      const queryKey = repositoryCwd ? sessionPathKey(repositoryCwd) : "";
+      const queryByProject = { ...state.queryByProject };
+      if (state.repositoryCwd) queryByProject[sessionPathKey(state.repositoryCwd)] = state.query;
+      const query = queryByProject[queryKey] ?? "";
+      if (repositoryCwd) useWorkspaceRegistry.getState().touch({ cwd: repositoryCwd });
+      activateFilters({ ...patch, worktreeScope: "all", query, queryByProject });
+    } else useSessionNavigation.setState(patch);
   }
 }

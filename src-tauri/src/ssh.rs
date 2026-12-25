@@ -6,6 +6,43 @@ pub struct RemoteHost {
     pub binary: Option<String>,
 }
 
+/// An account-private control socket lets parallel SSH channels share one host
+/// connection without weakening host-key or batch-mode checks. Windows OpenSSH
+/// does not support multiplexing, so those hosts keep independent connections.
+#[cfg(unix)]
+fn multiplex_control_path(destination: &str) -> Option<String> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    let mut hasher = DefaultHasher::new();
+    std::env::var_os("HOME").hash(&mut hasher);
+    destination.hash(&mut hasher);
+    let dir = std::env::temp_dir().join(format!("ompd-ssh-{:016x}", hasher.finish()));
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    if let Err(error) = builder.create(&dir) {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            return None;
+        }
+    }
+    let metadata = std::fs::symlink_metadata(&dir).ok()?;
+    let euid = unsafe { libc::geteuid() };
+    if !metadata.file_type().is_dir() || metadata.uid() != euid
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return None;
+    }
+    let path = dir.join("mux");
+    let text = path.to_str()?.to_owned();
+    (text.len() <= 100).then_some(text)
+}
+
+#[cfg(not(unix))]
+fn multiplex_control_path(_destination: &str) -> Option<String> {
+    None
+}
+
 fn connection_args(destination: &str, cwd: &str, tty: bool) -> Result<Vec<String>, String> {
     let (user, hostname) = destination.split_once('@').unwrap_or(("", destination));
     let name_char = |ch: u8| ch.is_ascii_alphanumeric() || matches!(ch, b'.' | b'_' | b'-');
@@ -18,11 +55,23 @@ fn connection_args(destination: &str, cwd: &str, tty: bool) -> Result<Vec<String
     if !cwd.starts_with('/') || cwd.chars().any(char::is_control) {
         return Err("Enter an absolute path to the remote workspace.".into());
     }
-    Ok([
+    let mut args: Vec<String> = [
         if tty { "-tt" } else { "-T" }, "-a", "-x", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-        "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none", "-o", "ConnectTimeout=10",
-        "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", destination,
-    ].into_iter().map(str::to_owned).collect())
+        "-o", "ClearAllForwardings=yes",
+    ].into_iter().map(str::to_owned).collect();
+    match multiplex_control_path(destination) {
+        Some(path) => {
+            args.extend(["-o", "ControlMaster=auto", "-o", "ControlPersist=60"].into_iter().map(str::to_owned));
+            args.push("-o".into());
+            args.push(format!("ControlPath={path}"));
+        }
+        None => args.extend(["-o", "ControlPath=none"].into_iter().map(str::to_owned)),
+    }
+    args.extend([
+        "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+        "--", destination,
+    ].into_iter().map(str::to_owned));
+    Ok(args)
 }
 
 /// The command string is interpreted by the remote account's POSIX login shell,
@@ -92,6 +141,27 @@ mod tests {
         for cwd in ["", "~/project", "C:\\work", "/project\nfoo", "/work\0dir"] {
             assert!(launch(&host, cwd).is_err(), "{cwd:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_hosts_share_an_account_private_control_socket() {
+        let (args, _) = launch(&RemoteHost { destination: "build-host".into(), binary: None }, "/work").unwrap();
+        assert!(args.iter().any(|arg| arg == "ControlMaster=auto"));
+        assert!(args.iter().any(|arg| arg == "ControlPersist=60"));
+        let path = args.iter().find_map(|arg| arg.strip_prefix("ControlPath=")).unwrap();
+        assert!(path.ends_with("/mux"));
+        let dir = std::path::Path::new(path).parent().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o077, 0);
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn platforms_without_multiplexing_keep_control_sockets_disabled() {
+        let (args, _) = launch(&RemoteHost { destination: "build-host".into(), binary: None }, "/work").unwrap();
+        assert!(args.iter().any(|arg| arg == "ControlPath=none"));
+        assert!(!args.iter().any(|arg| arg == "ControlMaster=auto"));
     }
 
     #[test]

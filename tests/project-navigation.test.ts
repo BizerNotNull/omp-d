@@ -12,7 +12,7 @@ Object.assign(globalThis, {
 const listing: SessionListing = {
   repositoryCwd: "D:/beta",
   directories: [{ cwd: "D:/beta", isWorktree: false }, { cwd: "D:/trees/beta-task", isWorktree: true }],
-  sessions: [],
+  sessions: [{ path: "D:/beta/deploy.jsonl", sessionId: "deploy", cwd: "D:/beta", title: "Deploy", modifiedMs: 10, size: 10 }],
 };
 let fail = false;
 let resolving: PromiseWithResolvers<void> | undefined;
@@ -24,7 +24,7 @@ mock.module("@tauri-apps/api/core", () => ({
     return listing;
   },
 }));
-const { configureSessionNavigation, rememberActiveSession, useSessionNavigation: navigation } = await import("../src/lib/omp/navigation");
+const { configureSessionNavigation, rememberActiveSession, useSessionNavigation: navigation, clearSessionListingCache } = await import("../src/lib/omp/navigation");
 const selected: { cwd: string; path?: string }[] = [];
 
 beforeEach(() => {
@@ -32,6 +32,7 @@ beforeEach(() => {
   resolving = undefined;
   selected.length = 0;
   storage.clear();
+  clearSessionListingCache();
   navigation.setState({
     ...navigation.getInitialState(), repositoryCwd: "D:/alpha",
     sessionListing: { repositoryCwd: "D:/alpha", directories: [{ cwd: "D:/alpha", isWorktree: false }], sessions: [] },
@@ -84,4 +85,36 @@ test("a background runtime publication cannot redirect an in-flight project sele
   await opening;
   expect(navigation.getState().repositoryCwd).toBe("D:/beta");
   expect(selected).toEqual([{ cwd: "D:/trees/beta-task", path: "D:/sessions/beta.jsonl" }]);
+});
+
+test("returning to a project restores its query and cached rows before the refresh finishes", async () => {
+  navigation.setState({
+    ...navigation.getInitialState(),
+    repositoryCwd: "D:/beta", worktreeScope: "D:/trees/beta-task", query: "deploy",
+    sessionListing: { repositoryCwd: "D:/beta", directories: [{ cwd: "D:/beta", isWorktree: false }], sessions: [] },
+    lastWorktreeByProject: { "d:/beta": "D:/trees/beta-task" },
+    lastSessionByWorktree: { "d:/trees/beta-task": "D:/sessions/beta.jsonl" },
+  }, true);
+  await navigation.getState().refresh();
+  expect(navigation.getState().sessionListing?.sessions.map((session) => session.path)).toEqual(["D:/beta/deploy.jsonl"]);
+
+  navigation.setState({
+    ...navigation.getInitialState(),
+    repositoryCwd: "D:/alpha",
+    sessionListing: { repositoryCwd: "D:/alpha", directories: [{ cwd: "D:/alpha", isWorktree: false }], sessions: [] },
+    worktreeScope: "all", query: "",
+    queryByProject: { "d:/beta": "deploy" },
+    lastWorktreeByProject: { "d:/beta": "D:/trees/beta-task" },
+    lastSessionByWorktree: { "d:/trees/beta-task": "D:/sessions/beta.jsonl" },
+  }, true);
+  await navigation.getState().selectProject("D:/beta");
+  expect(navigation.getState().query).toBe("deploy");
+  expect(navigation.getState().sessionListing?.sessions.map((session) => session.path)).toEqual(["D:/beta/deploy.jsonl"]);
+  expect(navigation.getState().replacingSessions).toBe(false);
+  expect(navigation.getState().sessionsLoading).toBe(true);
+
+  navigation.getState().setQuery("");
+  await navigation.getState().refresh();
+  expect(navigation.getState().sessionsLoading).toBe(false);
+  expect(navigation.getState().sessionListing?.sessions.map((session) => session.path)).toEqual(["D:/beta/deploy.jsonl"]);
 });

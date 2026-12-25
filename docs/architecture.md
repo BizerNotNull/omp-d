@@ -137,6 +137,10 @@ promise queue; teardown waits for a pending create to avoid orphaning a late
 spawn. `terminal.rs` owns the PTYs through `portable-pty`, with independent
 blocking reader, writer and child-wait workers. Input has a bounded queue;
 dimensions are validated before opening or resizing a PTY.
+On Unix, `ssh.rs` routes the RPC launcher, terminal, remote files, Git queries,
+and configuration commands for a destination through a per-account private
+(`0700`) control directory using `ControlMaster=auto` and `ControlPersist=60`.
+Windows OpenSSH does not support multiplexing and keeps `ControlPath=none`.
 An SSH terminal uses the same host validation and key/host-verification policy
 as the RPC connection, with a remote PTY instead of the RPC stdio transport.
 Remote links, inline paths and plain paths resolve against the conversation's
@@ -264,19 +268,29 @@ preserving bounded memory for oversized JSONL messages. The scanner processes
 unescaped ASCII strings in buffered runs; Unicode and JSON escapes retain the
 decoded-character matcher, including matches crossing buffer boundaries.
 
-The sidebar has fixed Recent/Running/Pinned controls and a searchable Worktree
-popover above an independently scrolling, fixed-row virtualized list. Running
-state comes from live runtimes, including background Agent work. Session and
-Worktree pins, per-Worktree last sessions, view/scope preferences, and per-view
-scroll offsets persist locally. Session pages are cached separately from Agent
-runtime state, so selecting another conversation does not reset list navigation.
-Search temporarily spans all Worktrees without changing the selected scope.
+The sidebar has a unified, searchable workspace selector above a Worktree
+filter and an independently scrolling, fixed-row virtualized list. The
+persisted workspace registry keys local folders and SSH host/folder pairs,
+keeps pinned workspaces, last sessions, per-workspace queries, and orders
+machines in groups. Running state comes from live runtimes, including
+background Agent work: an "Other workspaces" section lists open sessions
+outside the active workspace, and `Ctrl+K` opens a quick switcher over
+workspaces, open sessions on any machine, and cached session summaries.
+Session and Worktree pins, per-Worktree last sessions, per-project queries,
+view/scope preferences, and per-view scroll offsets persist locally. Session
+pages are cached separately from Agent runtime state, so selecting another
+conversation does not reset list navigation. Search temporarily spans all
+Worktrees without changing the selected scope.
 
 Selecting a saved session reuses its open runtime, or starts another child in
 that session's directory and opens the file with `switch_session`. It never
 sends a switch command to another session's running child. Selecting a Worktree
 filter restores that Worktree's last conversation; selecting All Worktrees only
-changes the list. Opening a session never changes the filter.
+changes the list. Opening a session never changes the filter. Selecting a
+workspace restores its remembered session and cached rows immediately while a
+refresh runs. Selecting an SSH workspace reuses a live runtime for the same
+host and folder; otherwise it opens a new runtime with the remembered session.
+An unavailable saved session falls back to a fresh conversation with a notice.
 Workspace selection starts a sidebar history request separately from session
 startup. Runtime activation and hydration do not repeat that request or wait
 for it before showing the conversation.
